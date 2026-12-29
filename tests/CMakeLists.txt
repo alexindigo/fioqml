@@ -13,3 +13,4 @@ target_compile_definitions(test_location PRIVATE FIO_SOURCE_DIR="${PROJECT_SOURC
 fio_test(mounts)
 fio_test(readpool)
 fio_test(scan)
+fio_test(rules)

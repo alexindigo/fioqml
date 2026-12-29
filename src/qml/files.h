@@ -14,6 +14,8 @@ class Files : public QObject {
 public:
     using QObject::QObject;
     Q_INVOKABLE Fio::Location location(const QVariant &value) const;
+    Q_INVOKABLE QStringList suffixes(const QVariantList &typeFilter) const;
+    Q_INVOKABLE bool matches(const QString &name, const QVariantList &typeFilter) const;
 };
 
 } // namespace Fio

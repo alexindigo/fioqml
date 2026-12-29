@@ -22,6 +22,7 @@ qt_add_qml_module(fioqml URI Fio VERSION 1.0
     SOURCES src/core/location.h src/core/location.cpp src/core/entry.h src/core/entry.cpp
     src/qml/files.h src/qml/files.cpp)
 target_sources(fioqml PRIVATE
+    src/core/typerules.h src/core/typerules.cpp src/core/nameorder.h src/core/nameorder.cpp
     src/core/sys.h src/core/sys.cpp src/core/mounttable.h src/core/mounttable.cpp
     src/io/readpool.h src/io/readpool.cpp)
 target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
