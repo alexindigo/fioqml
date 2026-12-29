@@ -238,6 +238,7 @@ void scanName(ScanResult &result, int fd, const Location &physicalFolder, const 
         result.entries.append(Entry::fromData(std::move(data)));
         return;
     }
+    data.linkText = Kio::readLink(fd, name, data.own->size.value_or(0));
     const auto openTarget = options.openTarget ? options.openTarget : Sys::openAtNoMount;
     Descriptor target(openTarget(fd, name, O_PATH | O_CLOEXEC));
     if (target.get() >= 0) {

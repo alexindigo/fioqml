@@ -20,7 +20,8 @@ qt_add_qml_module(fioqml URI Fio VERSION 1.0
     NO_PLUGIN_OPTIONAL
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml/Fio"
     SOURCES src/core/location.h src/core/location.cpp src/core/entry.h src/core/entry.cpp
-    src/qml/files.h src/qml/files.cpp)
+    src/qml/files.h src/qml/files.cpp
+    src/directory/directorymodel.h src/directory/directorymodel.cpp)
 target_sources(fioqml PRIVATE
     src/core/typerules.h src/core/typerules.cpp src/core/nameorder.h src/core/nameorder.cpp
     src/core/sys.h src/core/sys.cpp src/core/mounttable.h src/core/mounttable.cpp
@@ -31,10 +32,14 @@ target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
     src/directory/scan.h src/directory/scan.cpp)
 target_sources(fioqml PRIVATE src/directory/projection.h src/directory/projection.cpp
     src/directory/listingdiff.h src/directory/listingdiff.cpp)
+target_sources(fioqml PRIVATE
+    src/directory/kio_modelnotifications.h src/directory/kio_modelnotifications.cpp
+    src/directory/projectionworker.h src/directory/projectionworker.cpp
+    src/directory/directoryservices.h src/directory/directoryservices.cpp)
 target_link_libraries(fioqml PUBLIC Qt6::Core Qt6::Qml)
 target_include_directories(fioqml PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
-    PRIVATE src/core src/qml)
+    PRIVATE src/core src/qml src/directory)
 target_compile_options(fioqml PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fioqml PROPERTIES VERSION "${PROJECT_VERSION}" SOVERSION 0)
 

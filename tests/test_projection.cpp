@@ -241,7 +241,9 @@ private slots:
                 ProjectionSettings settings;
                 settings.sortKey = key;
                 settings.descending = descending;
-                auto expected = QList<QByteArray>{"a", "c", "b", "d", "e"};
+                auto expected = key == ProjectionSettings::Size
+                                    ? QList<QByteArray>{"c", "b", "d", "a", "e"}
+                                    : QList<QByteArray>{"c", "b", "d", "e", "a"};
                 if (descending)
                     std::reverse(expected.begin(), expected.end());
                 // Every input permutation exercises both comparison directions.

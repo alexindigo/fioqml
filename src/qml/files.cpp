@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "files.h"
 #include "core/typerules.h"
+#include "directory/directoryservices.h"
 
 namespace Fio {
+
+Files::Files(QObject *parent) : QObject(parent) {
+    DirectoryServices::instance()->projections->warmMimeDatabase();
+}
 
 Location Files::location(const QVariant &value) const { return Location::fromVariant(value); }
 

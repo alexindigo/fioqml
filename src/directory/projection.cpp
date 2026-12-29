@@ -21,8 +21,6 @@ QString extension(const QString &name) {
 }
 
 const EntryFacts *knownFacts(const Entry &entry) {
-    if (entry.data()->pending)
-        return nullptr;
     const auto &facts = entry.isLink() ? entry.data()->target : entry.data()->own;
     return facts ? &*facts : nullptr;
 }

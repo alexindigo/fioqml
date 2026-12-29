@@ -29,6 +29,7 @@ struct EntryData {
     QByteArray name;
     std::optional<EntryFacts> own;
     std::optional<EntryFacts> target;
+    std::optional<QByteArray> linkText;
     bool broken = false;
     bool network = false;
     bool mountFolder = false;
