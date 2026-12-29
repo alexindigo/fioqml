@@ -285,6 +285,9 @@ ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,
         result.error = {"invalid", folder, {}};
         return result;
     }
+    if (options.watch && options.watches && options.hub)
+        options.watches->installChain(PathChain::install(
+            folder, *options.hub, options.watches->chainSubscriber, options.progress));
     const int fd = Sys::open(folder.bytes(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
         const int error = errno;
@@ -305,10 +308,25 @@ ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,
         return result;
     }
     result.folder = hasParentStep(folder) ? physicalFolder : folder;
+    result.physicalFolder = physicalFolder;
+    result.folderFacts = readFacts(fd, "", AT_EMPTY_PATH);
+    if (!options.names.isEmpty() && (!options.expectedFolder || !result.folderFacts ||
+                                     options.expectedFolder->device != result.folderFacts->device ||
+                                     options.expectedFolder->inode != result.folderFacts->inode)) {
+        result.rescan = true;
+        return result;
+    }
+    result.checkedNames = options.names;
+    result.watches = options.watches;
+    if (options.watch && options.watches && options.hub)
+        result.watchAdded = options.watches->installContents(
+            options.hub->watch(fd, options.watches->contentsSubscriber));
     if (options.watch && options.addWatch)
         result.watchAdded = options.addWatch(fd);
     result.canWrite = Sys::accessAt(fd, ".", W_OK | X_OK) == 0;
-    const auto names = readNames(directory.get(), options);
+    const auto names = options.names.isEmpty()
+                           ? readNames(directory.get(), options)
+                           : std::optional<QList<QByteArray>>(options.names.values());
     if (!names) {
         result.error = {scanErrorCode(errno), folder, result.folder};
         return result;

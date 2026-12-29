@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "directorymodel.h"
+#include <QPointer>
 #include <algorithm>
 #include <utility>
 
@@ -9,7 +10,11 @@ DirectoryModel::DirectoryModel(QObject *parent)
     : DirectoryModel(DirectoryServices::instance(), parent) {}
 
 DirectoryModel::DirectoryModel(DirectoryServices *services, QObject *parent)
-    : Kio::ModelNotifications(parent), m_services(services) {}
+    : Kio::ModelNotifications(parent), m_services(services) {
+    connect(services->mounts.get(), &MountTable::changed, this, &DirectoryModel::mountsChanged);
+}
+
+DirectoryModel::~DirectoryModel() { dropWatches(); }
 
 int DirectoryModel::rowCount(const QModelIndex &parent) const {
     return parent.isValid() ? 0 : int(m_rows.size());
@@ -63,7 +68,7 @@ bool DirectoryModel::stale() const { return m_stale; }
 QVariantMap DirectoryModel::refreshError() const { return m_refreshError; }
 bool DirectoryModel::canWrite() const { return m_loadedCanWrite && m_status != Loading; }
 bool DirectoryModel::watch() const { return m_watch; }
-DirectoryModel::Watching DirectoryModel::watching() const { return Off; }
+DirectoryModel::Watching DirectoryModel::watching() const { return m_watching; }
 int DirectoryModel::count() const { return int(m_rows.size()); }
 int DirectoryModel::hiddenCount() const { return m_hiddenCount; }
 int DirectoryModel::excludedCount() const { return m_excludedCount; }
@@ -79,7 +84,203 @@ void DirectoryModel::setWatch(bool value) {
     if (m_watch == value)
         return;
     m_watch = value;
+    const auto visit = m_visit;
+    if (!value) {
+        dropWatches();
+        m_watching = Off;
+    } else if (m_loadedPath.valid())
+        refreshLoaded();
+    else if (m_scanRunning)
+        m_refreshAgain = true;
     emit watchChanged();
+    if (visit == m_visit)
+        emit stateChanged();
+}
+
+std::shared_ptr<FolderWatch> DirectoryModel::createWatches() {
+    auto watches = std::make_shared<FolderWatch>();
+    auto context = new QObject(this);
+    watches->context =
+        std::shared_ptr<QObject>(context, [guard = QPointer<QObject>(context)](QObject *) {
+            if (guard)
+                guard->deleteLater();
+        });
+    const std::weak_ptr<FolderWatch> owner(watches);
+    watches->contentsSubscriber = WatchHub::subscriber(
+        context, [this, owner](auto change) { receiveWatch(owner, std::move(change), false); });
+    watches->chainSubscriber = WatchHub::subscriber(
+        context, [this, owner](auto change) { receiveWatch(owner, std::move(change), true); });
+    m_watchSetups.removeIf([](const auto &setup) { return setup.expired(); });
+    m_watchSetups.append(watches);
+    return watches;
+}
+
+void DirectoryModel::receiveWatch(const std::weak_ptr<FolderWatch> &owner, WatchHub::Change change,
+                                  bool chain) {
+    const auto watches = owner.lock();
+    if (!m_watch || !watches)
+        return;
+    if (chain)
+        change.everything = true;
+    if (watches == m_loadedWatches)
+        gatherChanges(std::move(change));
+    else {
+        watches->pending.everything |= change.everything;
+        watches->pending.itself |= change.itself;
+        if (!watches->pending.everything) {
+            watches->pending.names.unite(change.names);
+            watches->pending.everything = watches->pending.names.size() > 1000;
+        }
+        if (watches->pending.everything)
+            watches->pending.names.clear();
+    }
+}
+
+void DirectoryModel::gatherChanges(WatchHub::Change change) {
+    if (!m_watch || !m_loadedPath.valid() ||
+        (!change.everything && !change.itself && change.names.isEmpty()))
+        return;
+    m_changes.everything |= change.everything;
+    m_changes.itself |= change.itself;
+    if (!m_changes.everything && !m_changes.itself) {
+        m_changes.names.unite(change.names);
+        m_changes.everything = m_changes.names.size() > 1000;
+    }
+    if (m_changes.everything || m_changes.itself)
+        m_changes.names.clear();
+    if (m_gatherTimer || m_gatherReady)
+        return;
+    m_gatherTimer = new QTimer(this);
+    m_gatherTimer->setSingleShot(true);
+    connect(m_gatherTimer, &QTimer::timeout, this, &DirectoryModel::gatherExpired);
+    m_gatherTimer->start(m_services->gatherInterval);
+}
+
+void DirectoryModel::gatherExpired() {
+    std::exchange(m_gatherTimer, nullptr)->deleteLater();
+    m_gatherReady = true;
+    dispatchChanges();
+}
+
+void DirectoryModel::dispatchChanges() {
+    if (!m_gatherReady || m_scanRunning || !m_watch || !m_loadedPath.valid())
+        return;
+    m_gatherReady = false;
+    const auto change = std::exchange(m_changes, {});
+    if (change.everything || change.itself)
+        refreshLoaded();
+    else if (!change.names.isEmpty())
+        requestNamed(change.names);
+}
+
+void DirectoryModel::requestNamed(QSet<QByteArray> names) {
+    stopPolling();
+    m_readNames = std::move(names);
+    for (const auto &name : std::as_const(m_readNames))
+        m_deferredScans.remove(name);
+    m_scanRunning = true;
+    m_refreshing = true;
+    submitScan(m_visit, ++m_scan, m_loadedPath, true);
+    emit stateChanged();
+}
+
+void DirectoryModel::dropWatches() {
+    stopPolling();
+    for (const auto &setup : std::as_const(m_watchSetups))
+        if (auto watches = setup.lock())
+            watches->cancel();
+    m_loadedWatches.reset();
+    m_sourceWatches.reset();
+    clearGatheredChanges();
+}
+
+void DirectoryModel::cancelPendingWatches() {
+    for (const auto &setup : std::as_const(m_watchSetups))
+        if (auto watches = setup.lock(); watches && watches != m_loadedWatches)
+            watches->cancel();
+}
+
+void DirectoryModel::clearGatheredChanges() {
+    if (m_gatherTimer)
+        delete std::exchange(m_gatherTimer, nullptr);
+    m_changes = {};
+    m_gatherReady = false;
+}
+
+void DirectoryModel::adoptWatches(const ProjectionContext &context) {
+    if (context.named) {
+        // Only a full listing describes every directly contained mount. A
+        // newer table used for a few names must not acknowledge the others.
+        mountsChanged();
+        return;
+    }
+    m_folderFacts = context.folderFacts;
+    m_physicalFolder = context.physicalFolder;
+    m_loadedMounts = context.mounts;
+    m_loadedWatches = m_watch ? context.watches : nullptr;
+    m_watching = !m_watch ? Off
+                 : m_loadedWatches && m_loadedWatches->complete() && context.mounts &&
+                         MountTable::covering(*context.mounts, context.physicalFolder)
+                             .value_or(Mount{})
+                             .local
+                     ? Live
+                     : Polling;
+    if (m_loadedWatches)
+        gatherChanges(std::exchange(m_loadedWatches->pending, {}));
+    mountsChanged();
+}
+
+MountTable::Entries DirectoryModel::relevantMounts(const MountTable::Entries &mounts,
+                                                   const Location &folder) {
+    MountTable::Entries result;
+    const auto covering = MountTable::covering(mounts, folder);
+    if (covering)
+        result.append(*covering);
+    for (const auto &mount : mounts)
+        if (Location::fromBytes(mount.path).parent() == folder)
+            result.append(mount);
+    return result;
+}
+
+void DirectoryModel::mountsChanged() {
+    if (!m_watch || !m_loadedPath.valid() || !m_loadedMounts)
+        return;
+    const auto current = m_services->mounts->snapshot();
+    if (relevantMounts(*current, m_physicalFolder) !=
+            relevantMounts(*m_loadedMounts, m_physicalFolder) ||
+        relevantMounts(*current, m_loadedPath) != relevantMounts(*m_loadedMounts, m_loadedPath))
+        gatherChanges({{}, true, true});
+}
+
+void DirectoryModel::stopPolling() {
+    if (m_pollTimer)
+        delete std::exchange(m_pollTimer, nullptr);
+}
+
+void DirectoryModel::schedulePolling() {
+    if (m_watching != Polling || !m_watch || !m_loadedPath.valid() || m_scanRunning || m_pollTimer)
+        return;
+    m_pollTimer = new QTimer(this);
+    m_pollTimer->setSingleShot(true);
+    m_pollTimer->setObjectName("fioqml-poll");
+    connect(m_pollTimer, &QTimer::timeout, this, &DirectoryModel::pollExpired);
+    m_pollTimer->start(m_services->pollInterval);
+}
+
+void DirectoryModel::pollExpired() {
+    std::exchange(m_pollTimer, nullptr)->deleteLater();
+    pollFolder();
+}
+
+void DirectoryModel::pollFolder() {
+    if (m_watching != Polling || !m_watch || !m_loadedPath.valid() || m_scanRunning)
+        return;
+    const auto mount = MountTable::covering(*m_services->mounts->snapshot(), m_loadedPath);
+    const auto key = mount && !mount->local ? mount->path : m_loadedPath.bytes();
+    if (!m_services->reads->stuck(key))
+        refreshLoaded();
+    else
+        schedulePolling();
 }
 
 void DirectoryModel::setShowHidden(bool value) {
@@ -199,6 +400,10 @@ void DirectoryModel::applyPendingPath() {
 void DirectoryModel::restoreLoadedEntries() {
     m_sourcePath = m_loadedPath;
     m_entries = m_loadedEntries;
+    m_sourceWatches = m_loadedWatches;
+    m_sourceFolderFacts = m_folderFacts;
+    m_sourcePhysicalFolder = m_physicalFolder;
+    m_sourceMounts = m_loadedMounts;
     for (const auto &[oldEntry, newEntry] : std::as_const(m_renames))
         for (auto &entry : m_entries)
             if (entry.data()->name == oldEntry.data()->name)
@@ -207,6 +412,7 @@ void DirectoryModel::restoreLoadedEntries() {
 
 void DirectoryModel::changePath(const QVariant &value, const Location &requested, bool empty) {
     const auto visit = m_visit;
+    cancelPendingWatches();
     m_path = value;
     m_requested = requested;
     m_scanRunning = false;
@@ -214,6 +420,8 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     m_publishScan = false;
     m_projectionDirty = false;
     m_deferred.clear();
+    m_deferredScans.clear();
+    m_readNames.clear();
     m_refreshing = false;
     m_error.clear();
     restoreLoadedEntries();
@@ -240,6 +448,8 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     emit pathChanged();
     if (visit == m_visit)
         emit stateChanged();
+    if (visit == m_visit)
+        schedulePolling();
 }
 
 void DirectoryModel::clearListing() {
@@ -255,6 +465,10 @@ void DirectoryModel::clearListing() {
     m_loadedPath = {};
     m_loadedRequest = {};
     m_sourcePath = {};
+    dropWatches();
+    m_watching = Off;
+    m_folderFacts.reset();
+    m_loadedMounts.reset();
     m_loadedCanWrite = false;
     m_hiddenCount = 0;
     m_excludedCount = 0;
@@ -293,11 +507,14 @@ void DirectoryModel::refreshLoaded() {
 }
 
 void DirectoryModel::requestScan(const Location &path, bool refresh) {
+    stopPolling();
     const auto visit = m_visit;
     const auto scan = ++m_scan;
     m_scanRunning = true;
     m_refreshing = refresh;
     m_deferred.clear();
+    m_deferredScans.clear();
+    m_readNames.clear();
     // Detached work retains the table, even if the application goes away.
     const auto mounts = m_services->mounts;
     if (mounts->loaded()) {
@@ -328,12 +545,20 @@ void DirectoryModel::submitScan(quint64 visit, quint64 scan, Location path, bool
     const auto key = local || !mount ? path.bytes() : mount->path;
     const auto rename = m_rename;
     const auto scanFolder = m_services->scan;
+    ScanOptions options;
+    options.names = m_readNames;
+    options.expectedFolder = m_folderFacts;
+    options.watch = m_watch && options.names.isEmpty();
+    options.watches = options.watch ? createWatches() : nullptr;
+    options.hub = m_services->hub;
     m_services->reads->submit(
         key, local, this,
-        [path, mounts, scanFolder](const auto &progress) {
-            ScanOptions options;
-            options.progress = progress;
-            return ReadPool::Result{QVariant::fromValue(scanFolder(path, *mounts, options)), {}};
+        [path, mounts, scanFolder, options](const auto &progress) {
+            auto current = options;
+            current.progress = progress;
+            auto result = scanFolder(path, *mounts, current);
+            result.mounts = mounts;
+            return ReadPool::Result{QVariant::fromValue(std::move(result)), {}};
         },
         [this, visit, scan, rename, path, refresh](auto result) {
             if (visit != m_visit || scan != m_scan)
@@ -350,22 +575,45 @@ void DirectoryModel::scanFinished(quint64 visit, quint64 scan, quint64 rename, L
     if (visit != m_visit || scan != m_scan)
         return;
     if (rename != m_rename) {
-        requestScan(path, refresh);
+        if (m_readNames.isEmpty())
+            requestScan(path, refresh);
+        else
+            requestNamed(m_readNames);
         return;
     }
     if (!result.error.code.isEmpty()) {
         scanFailed(path, refresh, result.error);
         return;
     }
+    if (result.rescan) {
+        requestScan(path, refresh);
+        return;
+    }
+    if (!m_readNames.isEmpty())
+        result = mergeNamed(std::move(result));
     m_entries = result.folder == m_sourcePath ? preservePendingFacts(result.entries, m_entries)
                                               : std::move(result.entries);
     m_sourcePath = result.folder;
     m_sourceCanWrite = result.canWrite;
+    m_sourceWatches = result.watches;
+    m_sourceFolderFacts = result.folderFacts;
+    m_sourcePhysicalFolder = result.physicalFolder;
+    m_sourceMounts = result.mounts;
     m_deferred = std::move(result.deferred);
     m_publishScan = true;
     m_scanIsRefresh = refresh;
     m_scanRequest = path;
     requestProjection();
+}
+
+ScanResult DirectoryModel::mergeNamed(ScanResult result) {
+    auto entries = preservePendingFacts(std::move(result.entries), m_entries);
+    auto merged = m_entries;
+    merged.removeIf([&](const auto &entry) { return m_readNames.contains(entry.data()->name); });
+    merged.append(entries);
+    result.entries = std::move(merged);
+    result.watches = m_loadedWatches;
+    return result;
 }
 
 QList<Entry> DirectoryModel::preservePendingFacts(QList<Entry> entries, const QList<Entry> &known) {
@@ -438,6 +686,22 @@ void DirectoryModel::finishScan() {
     m_scanRunning = false;
     if (std::exchange(m_refreshAgain, false))
         refresh();
+    dispatchChanges();
+    schedulePolling();
+}
+
+QList<DeferredScan> DirectoryModel::currentDeferred(quint64 scan,
+                                                    const QList<DeferredScan> &groups) const {
+    QList<DeferredScan> result;
+    for (const auto &group : groups) {
+        DeferredScan current{group.key, {}};
+        for (const auto &entry : group.entries)
+            if (m_deferredScans.value(entry.entry.data()->name) == scan)
+                current.entries.append(entry);
+        if (!current.entries.isEmpty())
+            result.append(std::move(current));
+    }
+    return result;
 }
 
 void DirectoryModel::submitDeferred(quint64 visit, quint64 scan,
@@ -445,6 +709,8 @@ void DirectoryModel::submitDeferred(quint64 visit, quint64 scan,
     const auto mounts = m_services->mounts->snapshot();
     const auto scanDeferred = m_services->deferred;
     for (const auto &group : groups) {
+        for (const auto &entry : group.entries)
+            m_deferredScans.insert(entry.entry.data()->name, scan);
         const auto mount = MountTable::covering(*mounts, Location::fromBytes(group.key));
         m_services->reads->submit(
             group.key, mount && mount->local, this,
@@ -453,12 +719,15 @@ void DirectoryModel::submitDeferred(quint64 visit, quint64 scan,
                                         {}};
             },
             [this, visit, scan, group](auto result) {
-                if (visit != m_visit || scan != m_scan)
+                if (visit != m_visit)
+                    return;
+                const auto current = currentDeferred(scan, {group});
+                if (current.isEmpty())
                     return;
                 auto scanned = result.value.template value<ScanResult>();
                 if (!result.error.isEmpty())
-                    scanned = deferredTimedOut(group);
-                deferredFinished(visit, scan, group, std::move(scanned));
+                    scanned = deferredTimedOut(current.first());
+                deferredFinished(visit, scan, current.first(), std::move(scanned));
             });
     }
 }
@@ -483,18 +752,21 @@ ScanResult DirectoryModel::deferredTimedOut(const DeferredScan &group) const {
 
 void DirectoryModel::deferredFinished(quint64 visit, quint64 scan, const DeferredScan &group,
                                       ScanResult result) {
-    Q_UNUSED(group)
-    if (visit != m_visit || scan != m_scan)
+    if (visit != m_visit)
         return;
+    QSet<QByteArray> names;
+    for (const auto &entry : group.entries)
+        names.insert(entry.entry.data()->name);
     QHash<QByteArray, Entry> updates;
     for (const auto &entry : result.entries)
         updates.insert(entry.data()->name, entry);
     for (auto &entry : m_entries)
-        if (auto update = updates.constFind(entry.data()->name); update != updates.cend())
+        if (auto update = updates.constFind(entry.data()->name);
+            names.contains(entry.data()->name) && update != updates.cend())
             entry = *update;
     requestProjection();
-    if (visit == m_visit && scan == m_scan)
-        submitDeferred(visit, scan, result.deferred);
+    if (visit == m_visit)
+        submitDeferred(visit, scan, currentDeferred(scan, result.deferred));
 }
 
 void DirectoryModel::requestProjection() {
@@ -511,10 +783,21 @@ void DirectoryModel::requestProjection() {
         input.mimeTypes = m_mimeTypes;
         input.renames = m_renames;
     }
-    input.context = {m_visit,         m_scan,           std::exchange(m_publishScan, false),
-                     m_scanIsRefresh, m_sourceCanWrite, m_sourcePath,
-                     m_scanRequest,   m_entries,        m_deferred,
-                     input.renames};
+    input.context.visit = m_visit;
+    input.context.scan = m_scan;
+    input.context.completesScan = std::exchange(m_publishScan, false);
+    input.context.refresh = m_scanIsRefresh;
+    input.context.canWrite = m_sourceCanWrite;
+    input.context.folder = m_sourcePath;
+    input.context.request = m_scanRequest;
+    input.context.entries = m_entries;
+    input.context.deferred = m_deferred;
+    input.context.renames = input.renames;
+    input.context.folderFacts = m_sourceFolderFacts;
+    input.context.physicalFolder = m_sourcePhysicalFolder;
+    input.context.mounts = m_sourceMounts;
+    input.context.watches = m_sourceWatches;
+    input.context.named = !m_readNames.isEmpty();
     m_services->projections->submit(this, std::move(input),
                                     [this](auto result) { projectionFinished(std::move(result)); });
 }
@@ -541,6 +824,8 @@ void DirectoryModel::applyProjection(ProjectionOutput output) {
     const auto visit = context.visit;
     const auto scan = context.scan;
     const bool reset = m_loadedPath != context.folder;
+    if (reset)
+        clearGatheredChanges();
     m_loadedEntries = context.entries;
     if (reset) {
         beginResetModel();
@@ -610,6 +895,7 @@ void DirectoryModel::adoptProjectionState(const ProjectionContext &context, int 
     m_excludedCount = excludedCount;
     if (!context.completesScan)
         return;
+    adoptWatches(context);
     m_loadedCanWrite = context.canWrite;
     m_loadedRequest = context.refresh ? m_loadedRequest : context.request;
     if (!context.refresh) {

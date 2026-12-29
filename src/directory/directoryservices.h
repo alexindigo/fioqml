@@ -18,6 +18,9 @@ public:
     std::shared_ptr<MountTable> mounts;
     ReadPool *reads;
     ProjectionWorker *projections;
+    std::shared_ptr<WatchHub> hub;
+    int gatherInterval = 100;
+    int pollInterval = 5000;
     std::function<ScanResult(const Location &, const MountTable::Entries &, const ScanOptions &)>
         scan = scanFolder;
     std::function<ScanResult(const DeferredScan &, const MountTable::Entries &,

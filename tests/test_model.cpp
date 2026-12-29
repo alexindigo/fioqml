@@ -19,6 +19,14 @@
 
 using namespace Fio;
 
+class UnwatchedModel : public DirectoryModel {
+public:
+    UnwatchedModel(DirectoryServices *services, QObject *parent)
+        : DirectoryModel(services, parent) {
+        setWatch(false);
+    }
+};
+
 static bool writeFile(const QString &path, const QByteArray &bytes = "data") {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
@@ -36,6 +44,7 @@ struct Fixture {
     DirectoryServices services;
     DirectoryModel model{&services, nullptr};
     QAbstractItemModelTester tester{&model, QAbstractItemModelTester::FailureReportingMode::QtTest};
+    Fixture() { model.setWatch(false); }
     QString path(const QString &name = {}) const {
         return name.isEmpty() ? folder.path() : folder.filePath(name);
     }
@@ -233,7 +242,7 @@ private slots:
         DirectoryServices services;
         useScanFeed(services, feed);
         ReleaseScan release{feed};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QAbstractItemModelTester tester(&model,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         model.setPath(folder.path());
@@ -341,7 +350,7 @@ private slots:
         DirectoryServices services(
             nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
         ReleaseSteps release{gate};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         gate->allow(1);
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
@@ -401,7 +410,7 @@ private slots:
             },
             [](auto) {});
         QTRY_COMPARE(blocker->entered.load(), 1);
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
         QSignalSpy refreshed(&model, &DirectoryModel::refreshed);
@@ -440,7 +449,7 @@ private slots:
             ++*followups;
             return ScanResult{};
         };
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(QVariant::fromValue(a));
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
         *addDeferred = true;
@@ -473,7 +482,7 @@ private slots:
         DirectoryServices services(
             nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
         ReleaseSteps release{gate};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         gate->allow(1);
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
@@ -566,7 +575,7 @@ private slots:
         if (signal == "pathChanged" || signal.startsWith("model"))
             f.model.setPath(f.path("C"));
         else if (signal == "watchChanged")
-            f.model.setWatch(false);
+            f.model.setWatch(true);
         else if (signal == "entryRenamed") {
             const auto old = f.model.get(0).toMap().value("entry").value<Entry>();
             auto data = *old.data();
@@ -609,7 +618,7 @@ private slots:
         auto feed = std::make_shared<ScanFeed>();
         DirectoryServices services;
         useScanFeed(services, feed);
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QAbstractItemModelTester tester(&model,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         std::mt19937 random(seed);
@@ -674,7 +683,7 @@ private slots:
         DirectoryServices services;
         useScanFeed(services, feed);
         ReleaseScan release{feed};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
         QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
@@ -707,7 +716,7 @@ private slots:
             nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
         useScanFeed(services, feed);
         ReleaseSteps release{gate};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         gate->allow(1);
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
@@ -779,7 +788,7 @@ private slots:
             return follow->read({}, {}, {});
         };
         ReleaseScan release{follow};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QAbstractItemModelTester tester(&model,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         model.setSortBy(DirectoryModel::Size);
@@ -871,7 +880,7 @@ private slots:
         feed->set(result);
         DirectoryServices services;
         useScanFeed(services, feed);
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
         result.entries = {Entry::fromData(pending)};
@@ -957,7 +966,7 @@ private slots:
         DirectoryServices services(
             nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
         ReleaseSteps release{gate};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QSignalSpy counts(&model, &DirectoryModel::countsChanged);
         model.setPath(folder.path());
         for (int step = 1; step <= 20; ++step) {
@@ -1238,6 +1247,7 @@ private slots:
         f.model.setFoldersOnly(false);
         f.model.setTypeFilter({});
         QCOMPARE(settings.count(), 0);
+        f.model.setWatch(true);
         QSignalSpy watching(&f.model, &DirectoryModel::watchChanged);
         QCOMPARE(f.model.watching(), DirectoryModel::Off);
         QVERIFY(f.model.watch());
@@ -1340,7 +1350,7 @@ private slots:
         DirectoryServices services(
             nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
         ReleaseGate release{gate};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QAbstractItemModelTester tester(&model,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         model.setPath(folder.path());
@@ -1373,7 +1383,7 @@ private slots:
         DirectoryServices services(
             nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
         ReleaseGate release{gate};
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.filePath("A"));
         QTRY_COMPARE(gate->entered.load(), 1);
         model.setPath(folder.filePath("B"));
@@ -1389,7 +1399,7 @@ private slots:
         QVERIFY(writeFile(folder.filePath("one")));
         auto source = std::make_shared<InitialMountSource>();
         DirectoryServices services(nullptr, {}, {}, source);
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(folder.path());
         QTRY_COMPARE(source->attempts.load(), 1);
         QCOMPARE(model.status(), DirectoryModel::Loading);

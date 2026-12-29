@@ -2,6 +2,7 @@
 #pragma once
 #include "core/entry.h"
 #include "core/mounttable.h"
+#include "folderwatch.h"
 #include <dirent.h>
 #include <functional>
 
@@ -33,6 +34,12 @@ struct ScanResult {
     bool canWrite = false;
     bool watchAdded = false;
     ScanError error;
+    std::optional<EntryFacts> folderFacts;
+    Location physicalFolder;
+    std::shared_ptr<const MountTable::Entries> mounts;
+    std::shared_ptr<FolderWatch> watches;
+    QSet<QByteArray> checkedNames;
+    bool rescan = false;
 };
 
 struct ScanOptions {
@@ -44,6 +51,11 @@ struct ScanOptions {
     std::function<dirent *(DIR *)> readNext;
     // Old kernels return ENOSYS. Injectable to cover that path.
     std::function<int(int, const QByteArray &, int)> openTarget;
+    // Nonempty only for a named re-check. Never enumerate the other names.
+    QSet<QByteArray> names;
+    std::optional<EntryFacts> expectedFolder;
+    std::shared_ptr<FolderWatch> watches;
+    std::shared_ptr<WatchHub> hub;
 };
 
 ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,

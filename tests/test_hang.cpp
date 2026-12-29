@@ -18,6 +18,14 @@
 
 using namespace Fio;
 
+class UnwatchedModel : public DirectoryModel {
+public:
+    UnwatchedModel(DirectoryServices *services, QObject *parent)
+        : DirectoryModel(services, parent) {
+        setWatch(false);
+    }
+};
+
 namespace {
 
 QString testRoot() { return qEnvironmentVariable("TMPDIR") + "/fioqml-hang"; }
@@ -181,7 +189,7 @@ int exitReader(QCoreApplication &app, const QString &path) {
     int result = 0;
     {
         DirectoryServices services(nullptr, [] { return 0; });
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
         QObject::connect(&input, &QSocketNotifier::activated, &app, [&] {
             char byte = 0;
@@ -251,6 +259,74 @@ private slots:
         QVERIFY(!qEnvironmentVariable("TMPDIR").isEmpty());
         QVERIFY(QDir().mkpath(testRoot()));
         QVERIFY(cleanupStaleMounts());
+    }
+
+    void pollingSkipsHungKeyAndRecovers() {
+        HangMount mount;
+        QVERIFY(mount.start());
+        auto now = std::make_shared<std::atomic<qint64>>(0);
+        auto scans = std::make_shared<std::atomic<int>>(0);
+        DirectoryServices services(nullptr, [now] { return now->load(); });
+        services.pollInterval = 60000;
+        services.gatherInterval = 0;
+        services.scan = [scans](const auto &path, const auto &mounts, const auto &options) {
+            ++*scans;
+            return scanFolder(path, mounts, options);
+        };
+        DirectoryModel model(&services, nullptr);
+        const auto timer = [&]() -> QTimer * {
+            for (auto candidate : model.findChildren<QTimer *>("fioqml-poll"))
+                if (candidate->isActive())
+                    return candidate;
+            return nullptr;
+        };
+        const auto tick = [&] {
+            auto current = timer();
+            if (!current)
+                return false;
+            current->stop();
+            return QMetaObject::invokeMethod(current, "timeout", Qt::DirectConnection);
+        };
+        model.setPath(mount.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QCOMPARE(model.watching(), DirectoryModel::Polling);
+        QTRY_VERIFY(timer());
+        QCOMPARE(scans->load(), 1);
+        QSignalSpy refreshed(&model, &DirectoryModel::refreshed);
+        QVERIFY(tick());
+        QTRY_COMPARE(refreshed.count(), 1);
+        QTRY_VERIFY(timer());
+        QCOMPARE(scans->load(), 2);
+        QVERIFY(mount.command("hang read /"));
+        QVERIFY(tick());
+        QTRY_VERIFY(mount.seen("blocked read /"));
+        QVERIFY(model.refreshing());
+        QVERIFY(!timer());
+        *now = 6000;
+        services.reads->poll();
+        QTRY_VERIFY(model.stale());
+        QTRY_VERIFY(timer());
+        QCOMPARE(model.refreshError().value("code").toString(), "not-responding");
+        QCOMPARE(scans->load(), 3);
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(tick());
+            QTRY_VERIFY(timer());
+            QCOMPARE(scans->load(), 3);
+            QVERIFY(!model.refreshing());
+        }
+        QVERIFY(mount.command("release read /"));
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QVERIFY(tick());
+        QTRY_COMPARE(refreshed.count(), 2);
+        QVERIFY(!model.stale());
+        QVERIFY(model.refreshError().isEmpty());
+        QCOMPARE(names(model), (QList<QString>{"sub", "one", "two"}));
+        QCOMPARE(scans->load(), 4);
+        QTRY_VERIFY(timer());
+        model.setWatch(false);
+        QVERIFY(!timer());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QVERIFY(mount.stop());
     }
 
     void realMountIsNeitherLocalNorNetwork() {
@@ -341,7 +417,7 @@ private slots:
         QVERIFY(makeFile(local.filePath("local")));
         auto now = std::make_shared<std::atomic<qint64>>(0);
         DirectoryServices services(nullptr, [now] { return now->load(); });
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         QAbstractItemModelTester tester(&model,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         Sys::resetUiThreadCalls();
@@ -385,7 +461,7 @@ private slots:
         QTemporaryDir local(testRoot() + "/local-XXXXXX");
         QVERIFY(makeFile(local.filePath("local")));
         DirectoryServices services(nullptr, [] { return 0; });
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(local.path());
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
         QVERIFY(mount.command("hang read /"));
@@ -426,7 +502,7 @@ private slots:
         QVERIFY(mount.command("hang " + key));
         auto now = std::make_shared<std::atomic<qint64>>(0);
         DirectoryServices services(nullptr, [now] { return now->load(); });
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         Sys::resetUiThreadCalls();
         model.setPath(a);
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
@@ -472,7 +548,7 @@ private slots:
         DirectoryServices services(nullptr, [now] { return now->load(); });
         std::vector<std::unique_ptr<DirectoryModel>> models;
         for (const auto &mount : mounts) {
-            auto model = std::make_unique<DirectoryModel>(&services, nullptr);
+            auto model = std::make_unique<UnwatchedModel>(&services, nullptr);
             model->setPath(mount->path());
             models.push_back(std::move(model));
         }
@@ -486,7 +562,7 @@ private slots:
         QTRY_COMPARE(services.reads->threads(), 6);
         QTemporaryDir local(testRoot() + "/local-XXXXXX");
         QVERIFY(makeFile(local.filePath("local")));
-        DirectoryModel model(&services, nullptr);
+        UnwatchedModel model(&services, nullptr);
         model.setPath(local.path());
         QTRY_COMPARE(model.status(), DirectoryModel::Ready);
         QCOMPARE(names(model), QList<QString>{"local"});

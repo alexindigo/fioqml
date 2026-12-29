@@ -36,6 +36,10 @@ target_sources(fioqml PRIVATE
     src/directory/kio_modelnotifications.h src/directory/kio_modelnotifications.cpp
     src/directory/projectionworker.h src/directory/projectionworker.cpp
     src/directory/directoryservices.h src/directory/directoryservices.cpp)
+target_sources(fioqml PRIVATE
+    src/directory/watchhub.h src/directory/watchhub.cpp
+    src/directory/folderwatch.h src/directory/folderwatch.cpp
+    src/directory/pathchain.h src/directory/pathchain.cpp)
 target_link_libraries(fioqml PUBLIC Qt6::Core Qt6::Qml)
 target_include_directories(fioqml PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"

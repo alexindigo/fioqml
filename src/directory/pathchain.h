@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+
+#include "core/location.h"
+#include "watchhub.h"
+
+namespace Fio {
+
+class PathChain {
+public:
+    struct Edge {
+        Location folder;
+        QSet<QByteArray> names;
+    };
+    struct Result {
+        QList<WatchHub::Handle> handles;
+        bool watched = true;
+        int error = 0;
+    };
+    using Progress = std::function<void()>;
+    // Both functions run in the scan job, before opening the listed folder.
+    static QList<Edge> edges(const Location &path, const Progress &progress = {});
+    static Result install(const Location &path, WatchHub &hub,
+                          const WatchHub::Subscriber &subscriber, const Progress &progress = {});
+};
+
+} // namespace Fio

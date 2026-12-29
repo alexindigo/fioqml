@@ -10,7 +10,8 @@ DirectoryServices::DirectoryServices(QObject *parent, ReadPool::Clock clock,
                                      ProjectionWorker::Calculate calculate)
     : QObject(parent), mounts(std::make_shared<MountTable>(nullptr, std::move(source))),
       reads(clock ? new ReadPool(std::move(clock), limits, this) : new ReadPool(this)),
-      projections(new ProjectionWorker(this, std::move(calculate))) {}
+      projections(new ProjectionWorker(this, std::move(calculate))),
+      hub(std::make_shared<WatchHub>()) {}
 
 DirectoryServices *DirectoryServices::instance() {
     auto app = QCoreApplication::instance();

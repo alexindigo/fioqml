@@ -21,6 +21,11 @@ struct ProjectionContext {
     QList<Entry> entries;
     QList<DeferredScan> deferred;
     QList<QPair<Entry, Entry>> renames;
+    std::optional<EntryFacts> folderFacts;
+    Location physicalFolder;
+    std::shared_ptr<const MountTable::Entries> mounts;
+    std::shared_ptr<FolderWatch> watches;
+    bool named = false;
 };
 
 struct RowMove {

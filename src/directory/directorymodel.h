@@ -4,6 +4,7 @@
 #include "directoryservices.h"
 #include "kio_modelnotifications.h"
 #include "scan.h"
+#include <QTimer>
 
 namespace Fio {
 
@@ -54,6 +55,7 @@ public:
 
     explicit DirectoryModel(QObject *parent = nullptr);
     explicit DirectoryModel(DirectoryServices *services, QObject *parent);
+    ~DirectoryModel() override;
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -115,6 +117,25 @@ private:
     void scanFailed(Location path, bool refresh, ScanError error);
     void applyScanFailure(Location path, bool refresh, ScanError error);
     void finishScan();
+    std::shared_ptr<FolderWatch> createWatches();
+    void receiveWatch(const std::weak_ptr<FolderWatch> &owner, WatchHub::Change change, bool chain);
+    void gatherChanges(WatchHub::Change change);
+    void gatherExpired();
+    void dispatchChanges();
+    void clearGatheredChanges();
+    void requestNamed(QSet<QByteArray> names);
+    void dropWatches();
+    void cancelPendingWatches();
+    void adoptWatches(const ProjectionContext &context);
+    void mountsChanged();
+    static MountTable::Entries relevantMounts(const MountTable::Entries &mounts,
+                                              const Location &folder);
+    void stopPolling();
+    void schedulePolling();
+    void pollExpired();
+    void pollFolder();
+    QList<DeferredScan> currentDeferred(quint64 scan, const QList<DeferredScan> &groups) const;
+    ScanResult mergeNamed(ScanResult result);
     void submitDeferred(quint64 visit, quint64 scan, const QList<DeferredScan> &groups);
     void deferredFinished(quint64 visit, quint64 scan, const DeferredScan &group,
                           ScanResult result);
@@ -169,6 +190,22 @@ private:
     QList<QPair<Entry, Entry>> m_renames;
     bool m_applying = false;
     std::optional<QVariant> m_pendingPath;
+    Watching m_watching = Off;
+    std::shared_ptr<FolderWatch> m_loadedWatches;
+    std::shared_ptr<FolderWatch> m_sourceWatches;
+    QList<std::weak_ptr<FolderWatch>> m_watchSetups;
+    WatchHub::Change m_changes;
+    QTimer *m_gatherTimer = nullptr;
+    QTimer *m_pollTimer = nullptr;
+    bool m_gatherReady = false;
+    QSet<QByteArray> m_readNames;
+    QHash<QByteArray, quint64> m_deferredScans;
+    std::optional<EntryFacts> m_folderFacts;
+    std::optional<EntryFacts> m_sourceFolderFacts;
+    Location m_physicalFolder;
+    Location m_sourcePhysicalFolder;
+    std::shared_ptr<const MountTable::Entries> m_loadedMounts;
+    std::shared_ptr<const MountTable::Entries> m_sourceMounts;
 };
 
 } // namespace Fio
