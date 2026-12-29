@@ -29,6 +29,8 @@ target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
     src/core/kio_readlink.h src/core/kio_readlink.cpp
     src/directory/kio_names.h src/directory/kio_names.cpp
     src/directory/scan.h src/directory/scan.cpp)
+target_sources(fioqml PRIVATE src/directory/projection.h src/directory/projection.cpp
+    src/directory/listingdiff.h src/directory/listingdiff.cpp)
 target_link_libraries(fioqml PUBLIC Qt6::Core Qt6::Qml)
 target_include_directories(fioqml PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
