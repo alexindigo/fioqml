@@ -119,6 +119,9 @@ static bool hookExercise(Sys::CallKind kind, bool after, const Location &file) {
         case Sys::CallKind::Duplicate:
             reported = Sys::duplicate(fd);
             break;
+        default:
+            // Mutating calls are exercised by writing's before/after fault matrix.
+            break;
         }
         const int error = errno;
         if (kind == Sys::CallKind::Read || kind == Sys::CallKind::Seek)

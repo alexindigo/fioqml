@@ -27,7 +27,18 @@ enum class CallKind {
     ReadDirectory,
     CloseDirectory,
     AccessAt,
-    Duplicate
+    Duplicate,
+    CreateAt,
+    Write,
+    Permissions,
+    Sync,
+    Lock,
+    Random,
+    RenameAt,
+    RenameNoReplace,
+    LinkAt,
+    UnlinkAt,
+    MakeDirectoryAt
 };
 enum class Phase { Before, After };
 struct Call {
@@ -71,5 +82,16 @@ dirent *readDirectory(DIR *directory);
 int closeDirectory(DIR *directory);
 int accessAt(int fd, const QByteArray &path, int mode);
 int duplicate(int fd);
+int createAt(int fd, const QByteArray &path, int flags, mode_t mode);
+ssize_t write(int fd, const void *buffer, size_t size);
+int permissions(int fd, mode_t mode);
+int sync(int fd);
+int lock(int fd, int operation);
+ssize_t random(void *buffer, size_t size);
+int renameAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName);
+int renameNoReplace(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName);
+int linkAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName, int flags);
+int unlinkAt(int fd, const QByteArray &name, int flags = 0);
+int makeDirectoryAt(int fd, const QByteArray &name, mode_t mode);
 
 } // namespace Fio::Sys

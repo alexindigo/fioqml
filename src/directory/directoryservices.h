@@ -3,6 +3,7 @@
 
 #include "core/mounttable.h"
 #include "io/readpool.h"
+#include "io/changepool.h"
 #include "projectionworker.h"
 #include "pathstamp.h"
 
@@ -19,6 +20,7 @@ public:
     void whenMountsReady(QObject *requester, ReadPool::Finished finished);
     std::shared_ptr<MountTable> mounts;
     ReadPool *reads;
+    ChangePool *changes;
     ProjectionWorker *projections;
     std::shared_ptr<WatchHub> hub;
     int gatherInterval = 100;

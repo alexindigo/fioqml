@@ -4,6 +4,7 @@
 #include "core/location.h"
 #include "core/revision.h"
 #include "io/fileoperation.h"
+#include "io/changepool.h"
 #include <QHash>
 #include <QJSValue>
 #include <QObject>
@@ -35,6 +36,10 @@ public:
                                          const QVariant &maxBytes, QObject *owner = nullptr);
     Q_INVOKABLE Fio::FileOperation *readText(const QVariant &item, const QVariant &maxBytes,
                                              QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *writeAtomic(const QVariant &path, const QVariant &data,
+                                                const QVariantMap &options = {},
+                                                QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *makePath(const QVariant &path, QObject *owner = nullptr);
 signals:
     void runningChanged();
     void finished(Fio::FileOperation *operation, const QVariantMap &result);
@@ -42,6 +47,8 @@ signals:
 private:
     FileOperation *query(QList<Location> paths, bool resolve, QObject *owner);
     FileOperation *contents(ReadRequest request, QObject *owner);
+    FileOperation *change(const Location &path, ChangePool::Work work,
+                          const std::shared_ptr<Task> &task, QObject *owner);
     FileOperation *view(const std::shared_ptr<Task> &task, QObject *owner);
     void completed(FileOperation *view, const QVariantMap &result);
     void ownerGone(FileOperation *view);

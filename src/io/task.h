@@ -27,6 +27,8 @@ public:
     void progress(qint64 done, qint64 total);
     void onCancellation(std::function<QVariantMap()> result);
     void observe(std::function<void()> observer);
+    // Runs under the task lock before its end is visible. Must not call back into Task.
+    void onEnd(std::function<void()> ended);
     bool finish(QVariantMap result);
 
 private:
@@ -35,6 +37,7 @@ private:
     State m_state;
     std::function<QVariantMap()> m_cancelResult;
     std::function<void()> m_observer;
+    std::function<void()> m_ended;
 };
 
 } // namespace Fio

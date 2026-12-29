@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "changepool.h"
+#include "core/operationresult.h"
+#include <QTimer>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <thread>
+#include <vector>
+
+namespace Fio {
+
+struct ChangePool::Count {
+    std::mutex mutex;
+    std::atomic<int> running = 0;
+    ChangePool *owner = nullptr;
+};
+struct ChangePool::Job {
+    QByteArray key;
+    Location location;
+    std::shared_ptr<Task> task;
+    Work work;
+    qint64 lastProgress = 0;
+    bool stalled = false;
+};
+struct ChangePool::State {
+    std::mutex mutex;
+    Clock clock;
+    Limits limits;
+    ChangePool *owner = nullptr;
+    bool stopped = false;
+    std::deque<std::shared_ptr<Job>> queued;
+    std::vector<std::shared_ptr<Job>> working;
+};
+
+qint64 ChangePool::steadyNow() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+ChangePool::ChangePool(QObject *parent) : ChangePool(steadyNow, Limits{}, parent) {}
+ChangePool::ChangePool(Clock clock, Limits limits, QObject *parent)
+    : QObject(parent), m_state(std::make_shared<State>()), m_count(std::make_shared<Count>()),
+      m_timer(new QTimer(this)) {
+    Q_ASSERT(limits.active > 0 && limits.total >= limits.active);
+    m_state->clock = std::move(clock);
+    m_state->limits = limits;
+    m_state->owner = this;
+    m_count->owner = this;
+    m_timer->setInterval(100);
+    connect(m_timer, &QTimer::timeout, this, &ChangePool::poll);
+}
+ChangePool::~ChangePool() {
+    {
+        std::lock_guard lock(m_count->mutex);
+        m_count->owner = nullptr;
+    }
+    std::lock_guard lock(m_state->mutex);
+    m_state->owner = nullptr;
+    m_state->stopped = true;
+    m_state->queued.clear();
+}
+void ChangePool::ended(const std::shared_ptr<Count> &count) {
+    --count->running;
+    std::lock_guard lock(count->mutex);
+    if (count->owner)
+        QMetaObject::invokeMethod(count->owner, &ChangePool::settled, Qt::QueuedConnection);
+}
+void ChangePool::settled() {
+    poll();
+    emit runningChanged();
+}
+void ChangePool::submit(QByteArray key, std::shared_ptr<Task> task, Work work, Location location) {
+    Q_ASSERT(task->kind() == Task::Kind::Change);
+    ++m_count->running;
+    task->onEnd([count = m_count] { ended(count); });
+    QMetaObject::invokeMethod(this, &ChangePool::settled, Qt::QueuedConnection);
+    std::lock_guard lock(m_state->mutex);
+    if (int(m_state->working.size()) >= m_state->limits.total) {
+        task->finish(operationResult("failed", "busy", location));
+        return;
+    }
+    auto job = std::make_shared<Job>();
+    job->key = std::move(key);
+    job->location = std::move(location);
+    job->task = std::move(task);
+    job->work = std::move(work);
+    m_state->queued.push_back(job);
+    schedule(m_state);
+    notify(m_state);
+}
+void ChangePool::notify(const std::shared_ptr<State> &state) {
+    if (state->owner)
+        QMetaObject::invokeMethod(state->owner, &ChangePool::updateTimer, Qt::QueuedConnection);
+}
+void ChangePool::updateTimer() {
+    std::lock_guard lock(m_state->mutex);
+    const bool needed = std::any_of(m_state->working.begin(), m_state->working.end(),
+                                    [](const auto &job) { return !job->stalled; });
+    if (needed && !m_timer->isActive())
+        m_timer->start();
+    else if (!needed)
+        m_timer->stop();
+}
+void ChangePool::schedule(const std::shared_ptr<State> &state) {
+    if (state->stopped)
+        return;
+    auto active = std::count_if(state->working.begin(), state->working.end(),
+                                [](const auto &job) { return !job->stalled; });
+    for (auto it = state->queued.begin(); it != state->queued.end();) {
+        auto job = *it;
+        if (!job->task->state().running) {
+            it = state->queued.erase(it);
+            continue;
+        }
+        const bool sameFolder =
+            std::any_of(state->working.begin(), state->working.end(),
+                        [&](const auto &other) { return other->key == job->key; });
+        if (sameFolder || active >= state->limits.active ||
+            int(state->working.size()) >= state->limits.total) {
+            ++it;
+            continue;
+        }
+        it = state->queued.erase(it);
+        if (!job->task->begin())
+            continue;
+        job->lastProgress = state->clock();
+        state->working.push_back(job);
+        ++active;
+        std::thread(&ChangePool::run, state, job).detach();
+    }
+}
+void ChangePool::progress(const std::shared_ptr<State> &state, const std::shared_ptr<Job> &job) {
+    std::lock_guard lock(state->mutex);
+    job->lastProgress = state->clock();
+    job->stalled = false;
+    notify(state);
+}
+void ChangePool::run(const std::shared_ptr<State> &state, const std::shared_ptr<Job> &job) {
+    auto result = job->work([state, job] { progress(state, job); });
+    job->task->finish(std::move(result));
+    std::lock_guard lock(state->mutex);
+    std::erase(state->working, job);
+    schedule(state);
+    notify(state);
+}
+void ChangePool::poll() {
+    std::lock_guard lock(m_state->mutex);
+    const auto now = m_state->clock();
+    for (const auto &job : m_state->working)
+        job->stalled = now - job->lastProgress >= 5000;
+    schedule(m_state);
+    if (int(m_state->working.size()) >= m_state->limits.total) {
+        for (const auto &job : m_state->queued)
+            job->task->finish(operationResult("failed", "busy", job->location));
+        m_state->queued.clear();
+    }
+    notify(m_state);
+}
+int ChangePool::threads() const {
+    std::lock_guard lock(m_state->mutex);
+    return int(m_state->working.size());
+}
+int ChangePool::running() const { return m_count->running.load(); }
+
+} // namespace Fio

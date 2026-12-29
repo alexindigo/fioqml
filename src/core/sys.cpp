@@ -8,6 +8,8 @@
 #include <fcntl.h>
 #include <linux/openat2.h>
 #include <sys/syscall.h>
+#include <sys/file.h>
+#include <sys/random.h>
 #include <unistd.h>
 #include <type_traits>
 
@@ -147,6 +149,46 @@ int accessAt(int fd, const QByteArray &path, int mode) {
 
 int duplicate(int fd) {
     return FIO_SYS_CALL((Call{CallKind::Duplicate, fd}), ::fcntl(fd, F_DUPFD_CLOEXEC, 0));
+}
+
+int createAt(int fd, const QByteArray &path, int flags, mode_t mode) {
+    return FIO_SYS_CALL((Call{CallKind::CreateAt, fd, path, flags}),
+                        ::openat(fd, path.constData(), flags, mode));
+}
+ssize_t write(int fd, const void *buffer, size_t size) {
+    return FIO_SYS_CALL((Call{CallKind::Write, fd}), ::write(fd, buffer, size));
+}
+int permissions(int fd, mode_t mode) {
+    return FIO_SYS_CALL((Call{CallKind::Permissions, fd, {}, int(mode)}), ::fchmod(fd, mode));
+}
+int sync(int fd) { return FIO_SYS_CALL((Call{CallKind::Sync, fd}), ::fsync(fd)); }
+int lock(int fd, int operation) {
+    return FIO_SYS_CALL((Call{CallKind::Lock, fd, {}, operation}), ::flock(fd, operation));
+}
+ssize_t random(void *buffer, size_t size) {
+    return FIO_SYS_CALL((Call{CallKind::Random, -1, {}, 0, 0, buffer}),
+                        ::getrandom(buffer, size, 0));
+}
+int renameAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName) {
+    return FIO_SYS_CALL((Call{CallKind::RenameAt, oldFd, oldName}),
+                        ::renameat(oldFd, oldName.constData(), newFd, newName.constData()));
+}
+int renameNoReplace(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName) {
+    return FIO_SYS_CALL((Call{CallKind::RenameNoReplace, oldFd, oldName}),
+                        static_cast<int>(::syscall(SYS_renameat2, oldFd, oldName.constData(), newFd,
+                                                   newName.constData(), RENAME_NOREPLACE)));
+}
+int linkAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName, int flags) {
+    return FIO_SYS_CALL((Call{CallKind::LinkAt, oldFd, oldName, flags}),
+                        ::linkat(oldFd, oldName.constData(), newFd, newName.constData(), flags));
+}
+int unlinkAt(int fd, const QByteArray &name, int flags) {
+    return FIO_SYS_CALL((Call{CallKind::UnlinkAt, fd, name, flags}),
+                        ::unlinkat(fd, name.constData(), flags));
+}
+int makeDirectoryAt(int fd, const QByteArray &name, mode_t mode) {
+    return FIO_SYS_CALL((Call{CallKind::MakeDirectoryAt, fd, name, int(mode)}),
+                        ::mkdirat(fd, name.constData(), mode));
 }
 
 #undef FIO_SYS_CALL

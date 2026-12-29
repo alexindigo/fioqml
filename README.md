@@ -1,10 +1,11 @@
 # fioqml
 
-A Linux QML module for live directory listings, path watching, file facts and reads.
+A Linux QML module for live directory listings, path watching, file facts, reads and atomic writes.
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
 Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
 The example and consumer tests also need Quick and Quick Controls 2.
 Tests need Qt Test, libfuse3, FUSE mount access, binutils and Ninja.
+Mount tests also need dosfstools and guest sudo.
 
 ## Build and install
 
@@ -145,11 +146,14 @@ DirectoryModel {
 | 5 | `resolve(path, owner)` | Real location, existence, parent existence and nearest existing parent |
 | 6 | `read(item, offset, maxBytes, owner)` | Byte piece as an ArrayBuffer, `atEnd` and `revision` |
 | 7 | `readText(item, maxBytes, owner)` | Strict UTF-8 prefix, `truncated` and `revision` |
+| 8 | `writeAtomic(path, data, options, owner)` | Save UTF-8 text or an ArrayBuffer; `revision`, `durable` |
+| 9 | `makePath(path, owner)` | Create missing parent folders; `real` |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
 calling thread. `Files.absent` is the opaque revision for a missing file.
-`Files.running` counts changes and is currently always 0; no changes exist yet.
+`Files.running` counts queued and working changes across all engines.
+Destroying an owner or engine does not cancel a change.
 
 ```qml
 import QtQml
@@ -197,9 +201,34 @@ character at a truncation boundary is dropped. A UTF-8 BOM is preserved.
 Destroying the optional owner drops a read without delivery; cancellation is
 checked between pieces. Reads never change `Files.running`.
 
+Writes follow the final link, including a missing target with an existing parent.
+Only regular files can be replaced. Existing permissions are kept; new files
+use `options.mode` or 0600. Text with unpaired surrogates is rejected.
+`options.ifRevision` requires the read revision, or `Files.absent` for a new file.
+The revision is checked again before the swap; a mismatch reports `changed`.
+`options.lockFile` holds a nonblocking `flock` lock during the check and write.
+Lock waiting can be cancelled; the lock file is never removed.
+Programs ignoring the lock can still race between the check and swap.
+
+The temporary is synced and closed before the swap. A failed folder sync leaves
+the new bytes visible and reports `done` with `durable: false`. Failed writes
+leave the old bytes. An unprovable or unremovable temporary is named in `places`;
+crash leftovers (`.fio-` plus 16 hex digits) are not removed automatically.
+New targets never replace an existing name, including on the hard-link fallback.
+Without `ifRevision`, a file that appears before the swap is left alone and the write fails with `exists`.
+Owner, hard links and extended attributes are not preserved.
+Cancelling a write is checked until the swap, and cannot undo it afterwards.
+`makePath` accepts existing folders and links to folders, creating one component
+at a time; cancellation keeps already-created folders.
+
+Changes run four at once and queue in order per requested parent path.
+A change without progress for five seconds frees an active slot but keeps
+running. At sixteen worker threads, new changes report `busy`.
+No worker or timer runs while idle, and exit never waits for a stuck worker.
+
 ## FileOperation
 
-`stat`, `resolve`, `read` and `readText` return a `FileOperation`.
+All asynchronous `Files` functions return a `FileOperation`.
 
 | # | Property / function | Meaning |
 |---|---|---|
@@ -275,10 +304,14 @@ Polling and stalled reads follow the same rules as `DirectoryModel`.
 
 The hook checks C++ formatting and shell scripts in resource-limited Podman.
 All builds and tests run in the assigned VM, not the development host.
+For `-DFIO_MOUNT_TESTS=ON`, prepare the FAT image with guest sudo:
+`bash src/tests/mounts.sh up`. Set `FIO_TEST_FAT_ROOT="$PWD/test-mounts/fat"`
+for `ctest`, then always run `bash src/tests/mounts.sh down` with guest sudo,
+including after failure. `tests/test_mount_setup.sh` tests partial setup cleanup.
 The `consumer` test uses the example's actual list over 20,000 changing files.
 The `install` test builds a separate QML app, hides the build-tree module,
 then checks installed imports, ELF dependencies and the live process's libraries.
-File changes, thumbnails and drive management are not included.
+The four file-manager operations, thumbnails and drive management are not included yet.
 
 ## License
 

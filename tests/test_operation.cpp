@@ -46,6 +46,15 @@ static void block(DirectoryServices &services, const Location &folder, QObject *
         [](auto) {});
 }
 
+static void blockChange(DirectoryServices &services, const Location &folder,
+                        const std::shared_ptr<OperationGate> &gate) {
+    services.changes->submit(folder.bytes(), std::make_shared<Task>(Task::Kind::Change),
+                             [gate](const auto &) {
+                                 gate->wait();
+                                 return operationResult("done");
+                             });
+}
+
 static Files *qmlFiles(QQmlEngine &engine, const Location &path) {
     QQmlComponent component(&engine);
     component.setData("import QtQml\nimport Fio\nQtObject {}", QUrl());
@@ -73,6 +82,177 @@ static FileOperation *qmlStat(QQmlEngine &engine) {
 class OperationTest : public QObject {
     Q_OBJECT
 private slots:
+    void busyChangesNameTheirRequest() {
+        QTemporaryDir folder;
+        const Location base(folder.path());
+        DirectoryServices services;
+        delete services.changes;
+        services.changes = new ChangePool([] { return qint64(0); }, {1, 1}, &services);
+        Files files(&services, nullptr);
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        blockChange(services, base, gate);
+        QTRY_VERIFY(gate->entered.load());
+        const auto target = base.child("saved");
+        const auto directory = base.child("folder");
+        auto write = std::unique_ptr<FileOperation>(
+            files.writeAtomic(QVariant::fromValue(target), QString("not written")));
+        auto path = std::unique_ptr<FileOperation>(files.makePath(QVariant::fromValue(directory)));
+        QTRY_VERIFY(!write->running());
+        QTRY_VERIFY(!path->running());
+        QCOMPARE(write->result().value("code").toString(), "busy");
+        QCOMPARE(write->result().value("location").value<Location>(), target);
+        QCOMPARE(path->result().value("code").toString(), "busy");
+        QCOMPARE(path->result().value("location").value<Location>(), directory);
+        QVERIFY(!QFile::exists(target.text()));
+        QVERIFY(!QDir(directory.text()).exists());
+        QVERIFY(!write->task()->state().started);
+        QVERIFY(!path->task()->state().started);
+        gate->release();
+        QTRY_COMPARE(services.changes->threads(), 0);
+        QCOMPARE(files.running(), 0);
+    }
+
+    void twoWritersRespectRevision() {
+        for (bool existing : {false, true}) {
+            QTemporaryDir folder;
+            const Location base(folder.path());
+            const auto target = base.child("target");
+            DirectoryServices services;
+            Files files(&services, nullptr);
+            auto revision = files.absent();
+            if (existing) {
+                QFile old(target.text());
+                QVERIFY(old.open(QIODevice::WriteOnly));
+                QCOMPARE(old.write("old"), 3);
+                old.close();
+                auto read =
+                    std::unique_ptr<FileOperation>(files.readText(QVariant::fromValue(target), 32));
+                QTRY_VERIFY(!read->running());
+                QCOMPARE(read->result().value("status").toString(), "done");
+                revision = read->result().value("revision").value<Revision>();
+            }
+            auto gate = std::make_shared<OperationGate>();
+            const auto release = qScopeGuard([&] { gate->release(); });
+            blockChange(services, base, gate);
+            QTRY_VERIFY(gate->entered.load());
+            const QVariantMap options{{"ifRevision", QVariant::fromValue(revision)}};
+            auto first = std::unique_ptr<FileOperation>(
+                files.writeAtomic(QVariant::fromValue(target), QString("first"), options));
+            auto second = std::unique_ptr<FileOperation>(
+                files.writeAtomic(QVariant::fromValue(target), QString("second"), options));
+            QCOMPARE(files.running(), 3);
+            QSignalSpy finished(&files, &Files::finished);
+            gate->release();
+            QTRY_VERIFY(!first->running());
+            QTRY_VERIFY(!second->running());
+            QCOMPARE(finished.size(), 2);
+            QCOMPARE(first->result().value("status").toString(), "done");
+            QCOMPARE(second->result().value("status").toString(), "failed");
+            QCOMPARE(second->result().value("code").toString(), "changed");
+            QCOMPARE(files.running(), 0);
+            QFile saved(target.text());
+            QVERIFY(saved.open(QIODevice::ReadOnly));
+            QCOMPARE(saved.readAll(), "first");
+            QTRY_COMPARE(services.changes->threads(), 0);
+        }
+    }
+
+    void changeCountOwnerAndCollection() {
+        QTemporaryDir folder;
+        const Location base(folder.path());
+        auto services = DirectoryServices::instance();
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        blockChange(*services, base, gate);
+        QTRY_VERIFY(gate->entered.load());
+        QQmlEngine engine;
+        auto files = qmlFiles(engine, base);
+        QVERIFY(files);
+        auto owner = new QObject;
+        engine.globalObject().setProperty("owner", engine.newQObject(owner));
+        auto value = engine.evaluate(
+            "Files.writeAtomic(queryPath.child('saved'), new Uint8Array([65,0,255]).buffer,"
+            " {ifRevision: Files.absent}, owner)");
+        QVERIFY2(!value.isError(), qPrintable(value.toString()));
+        QPointer<FileOperation> operation = qobject_cast<FileOperation *>(value.toQObject());
+        QVERIFY(operation);
+        value = {};
+        QCOMPARE(files->running(), 2);
+        delete owner;
+        collect(engine);
+        QVERIFY(operation);
+        QVERIFY(!operation->task()->cancelled());
+        QSignalSpy finished(operation, &FileOperation::finished);
+        QStringList order;
+        connect(operation, &FileOperation::finished, this, [&](auto) {
+            QCOMPARE(files->running(), 0);
+            collect(engine);
+            QVERIFY(operation);
+            order.append("operation");
+        });
+        const auto global = connect(files, &Files::finished, this, [&](auto view, auto) {
+            QCOMPARE(view, operation.data());
+            order.append("files");
+        });
+        Sys::resetUiThreadCalls();
+        gate->release();
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(operation->result().value("status").toString(), "done");
+        QCOMPARE(order, (QStringList{"operation", "files"}));
+        QCOMPARE(Sys::uiThreadCalls(), 0);
+        QFile saved(base.child("saved").text());
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), QByteArray("A\0\xff", 3));
+        disconnect(global);
+        collect(engine);
+        QTRY_VERIFY(operation.isNull());
+        QTRY_COMPARE(services->changes->threads(), 0);
+    }
+
+    void changesSurviveEngineAndViewDestruction() {
+        QTemporaryDir folder;
+        const Location base(folder.path());
+        auto services = DirectoryServices::instance();
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        blockChange(*services, base, gate);
+        QTRY_VERIFY(gate->entered.load());
+        auto first = std::make_unique<QQmlEngine>();
+        QQmlEngine second;
+        auto a = qmlFiles(*first, base);
+        auto b = qmlFiles(second, base);
+        QVERIFY(a && b);
+        QPointer<FileOperation> detached = a->makePath(QVariant::fromValue(base.child("folder")));
+        auto task = detached->task();
+        QPointer<FileOperation> survivor =
+            b->writeAtomic(QVariant::fromValue(base.child("saved")), QString("text"));
+        QCOMPARE(a->running(), 3);
+        QCOMPARE(b->running(), 3);
+        first.reset();
+        QVERIFY(detached.isNull());
+        QVERIFY(task->state().running);
+        collect(second);
+        QVERIFY(survivor);
+        gate->release();
+        QTRY_VERIFY(!task->state().running);
+        QTRY_VERIFY(!survivor->running());
+        QCOMPARE(task->state().result.value("status").toString(), "done");
+        QCOMPARE(survivor->result().value("status").toString(), "done");
+        QCOMPARE(b->running(), 0);
+        collect(second);
+        QTRY_VERIFY(survivor.isNull());
+        QTRY_COMPARE(services->changes->threads(), 0);
+        QVERIFY(QDir(base.child("folder").text()).exists());
+        Files cpp(services, nullptr);
+        auto view = cpp.writeAtomic(QVariant::fromValue(base.child("cpp")), QString("kept"));
+        auto cppTask = view->task();
+        delete view;
+        QTRY_VERIFY(!cppTask->state().running);
+        QCOMPARE(cppTask->state().result.value("status").toString(), "done");
+        QTRY_COMPARE(services->changes->threads(), 0);
+    }
+
     void taskSingleFinishAndProgress() {
         auto task = std::make_shared<Task>();
         QCOMPARE(task->kind(), Task::Kind::Read);

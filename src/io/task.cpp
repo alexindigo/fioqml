@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "task.h"
 #include "core/operationresult.h"
+#include <utility>
 
 namespace Fio {
 
@@ -61,12 +62,21 @@ void Task::onCancellation(std::function<QVariantMap()> result) {
     if (m_state.running)
         m_cancelResult = std::move(result);
 }
+void Task::onEnd(std::function<void()> ended) {
+    std::lock_guard lock(m_mutex);
+    if (m_state.running)
+        m_ended = std::move(ended);
+    else if (ended)
+        ended();
+}
 bool Task::finish(QVariantMap result) {
     std::function<void()> observer;
     {
         std::lock_guard lock(m_mutex);
         if (!m_state.running)
             return false;
+        if (m_ended)
+            std::exchange(m_ended, {})();
         m_state.running = false;
         m_state.result = std::move(result);
         observer = m_observer;

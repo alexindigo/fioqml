@@ -5,6 +5,7 @@
 #include "directory/directoryservices.h"
 #include "io/query.h"
 #include "io/reading.h"
+#include "io/writing.h"
 #include <QQmlEngine>
 
 namespace Fio {
@@ -13,10 +14,11 @@ Files::Files(QObject *parent) : Files(DirectoryServices::instance(), parent) {}
 
 Files::Files(DirectoryServices *services, QObject *parent) : QObject(parent), m_services(services) {
     m_services->projections->warmMimeDatabase();
+    connect(m_services->changes, &ChangePool::runningChanged, this, &Files::runningChanged);
 }
 
 Revision Files::absent() const { return Revision::absent(); }
-int Files::running() const { return 0; }
+int Files::running() const { return m_services->changes->running(); }
 
 Location Files::location(const QVariant &value) const { return Location::fromVariant(value); }
 
@@ -62,6 +64,33 @@ FileOperation *Files::contents(ReadRequest request, QObject *owner) {
     return operation;
 }
 
+FileOperation *Files::writeAtomic(const QVariant &path, const QVariant &data,
+                                  const QVariantMap &options, QObject *owner) {
+    const auto request = writeRequest(path, data, options);
+    const auto task = std::make_shared<Task>(Task::Kind::Change);
+    return change(
+        request.path,
+        [request, task](const auto &progress) { return Fio::writeAtomic(request, task, progress); },
+        task, owner);
+}
+
+FileOperation *Files::makePath(const QVariant &path, QObject *owner) {
+    const auto location = itemLocation(path);
+    const auto task = std::make_shared<Task>(Task::Kind::Change);
+    return change(
+        location,
+        [location, task](const auto &progress) { return Fio::makePath(location, task, progress); },
+        task, owner);
+}
+
+FileOperation *Files::change(const Location &path, ChangePool::Work work,
+                             const std::shared_ptr<Task> &task, QObject *owner) {
+    auto operation = view(task, owner);
+    task->progress(0, 1);
+    m_services->changes->submit(path.parent().bytes(), task, std::move(work), path);
+    return operation;
+}
+
 FileOperation *Files::view(const std::shared_ptr<Task> &task, QObject *owner) {
     auto view = new FileOperation(task);
     if (auto engine = qmlEngine(this)) {
@@ -73,7 +102,7 @@ FileOperation *Files::view(const std::shared_ptr<Task> &task, QObject *owner) {
             guard->completed(operation, result);
     });
     connect(view, &QObject::destroyed, this, [this, view] { m_roots.remove(view); });
-    if (owner)
+    if (owner && task->kind() == Task::Kind::Read)
         connect(owner, &QObject::destroyed, view, [guard = QPointer<Files>(this), view] {
             view->abandon();
             if (guard)
