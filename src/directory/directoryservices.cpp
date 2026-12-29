@@ -25,4 +25,18 @@ DirectoryServices *DirectoryServices::instance() {
     return services;
 }
 
+void DirectoryServices::whenMountsReady(QObject *requester, ReadPool::Finished finished) {
+    if (mounts->loaded()) {
+        finished({});
+        return;
+    }
+    reads->submit(
+        "fioqml:mount-table", true, requester,
+        [table = mounts](const auto &) {
+            table->waitUntilLoaded();
+            return ReadPool::Result{};
+        },
+        std::move(finished));
+}
+
 } // namespace Fio

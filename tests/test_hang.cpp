@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "core/sys.h"
 #include "directory/directorymodel.h"
+#include "directory/pathwatcher.h"
 #include <QAbstractItemModelTester>
 #include <QProcess>
 #include <QScopeGuard>
@@ -326,6 +327,80 @@ private slots:
         model.setWatch(false);
         QVERIFY(!timer());
         QTRY_COMPARE(services.reads->threads(), 0);
+        QVERIFY(mount.stop());
+    }
+
+    void pathWatcherKeepsStampAndSkipsHungKey() {
+        HangMount mount;
+        QVERIFY(mount.start());
+        auto now = std::make_shared<std::atomic<qint64>>(0);
+        auto calls = std::make_shared<std::atomic<int>>(0);
+        DirectoryServices services(nullptr, [now] { return now->load(); });
+        services.pollInterval = 60000;
+        services.gatherInterval = 0;
+        services.stamp = [calls](const auto &path, const auto &mounts, auto &hub,
+                                 const auto &watches, const auto &progress) {
+            ++*calls;
+            return readPathStamp(path, mounts, hub, watches, progress);
+        };
+        PathWatcher watcher(&services, nullptr);
+        const auto timer = [&]() -> QTimer * {
+            for (auto candidate : watcher.findChildren<QTimer *>("fioqml-poll"))
+                if (candidate->isActive())
+                    return candidate;
+            return nullptr;
+        };
+        const auto tick = [&] {
+            const auto current = timer();
+            if (!current)
+                return false;
+            current->stop();
+            return QMetaObject::invokeMethod(current, "timeout", Qt::DirectConnection);
+        };
+        QSignalSpy changed(&watcher, &PathWatcher::changed);
+        watcher.setPaths({mount.path("one")});
+        QTRY_VERIFY(watcher.ready());
+        QCOMPARE(watcher.watching(), PathWatcher::Polling);
+        QTRY_VERIFY(timer());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        const int baseline = *calls;
+        QVERIFY(mount.command("hang facts /one"));
+        QVERIFY(tick());
+        QTRY_VERIFY(mount.seen("blocked facts /one"));
+        QVERIFY(watcher.ready());
+        QVERIFY(!timer());
+        *now = 6000;
+        services.reads->poll();
+        QTRY_VERIFY(timer());
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(calls->load(), baseline + 1);
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(tick());
+            QVERIFY(timer());
+            QCOMPARE(calls->load(), baseline + 1);
+        }
+        QVERIFY(mount.command("release facts /one"));
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QVERIFY(tick());
+        QTRY_COMPARE(calls->load(), baseline + 2);
+        QTRY_VERIFY(timer());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCOMPARE(changed.count(), 0);
+        // A timeout during the initial stamp still completes readiness.
+        watcher.setPaths({});
+        QVERIFY(mount.command("hang facts /two"));
+        watcher.setPaths({mount.path("two")});
+        QTRY_VERIFY(mount.seen("blocked facts /two"));
+        QVERIFY(!watcher.ready());
+        *now = 12000;
+        services.reads->poll();
+        QTRY_VERIFY(watcher.ready());
+        QCOMPARE(watcher.watching(), PathWatcher::Polling);
+        QCOMPARE(changed.count(), 0);
+        watcher.setPaths({});
+        QVERIFY(mount.release());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QTRY_COMPARE(services.hub->threads(), 0);
         QVERIFY(mount.stop());
     }
 

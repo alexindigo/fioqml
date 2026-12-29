@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "directorymodel.h"
+#include "watchsupport.h"
 #include <QPointer>
 #include <algorithm>
 #include <utility>
@@ -99,12 +100,8 @@ void DirectoryModel::setWatch(bool value) {
 
 std::shared_ptr<FolderWatch> DirectoryModel::createWatches() {
     auto watches = std::make_shared<FolderWatch>();
-    auto context = new QObject(this);
-    watches->context =
-        std::shared_ptr<QObject>(context, [guard = QPointer<QObject>(context)](QObject *) {
-            if (guard)
-                guard->deleteLater();
-        });
+    watches->context = watchContext(this);
+    const auto context = watches->context.get();
     const std::weak_ptr<FolderWatch> owner(watches);
     watches->contentsSubscriber = WatchHub::subscriber(
         context, [this, owner](auto change) { receiveWatch(owner, std::move(change), false); });
@@ -124,40 +121,23 @@ void DirectoryModel::receiveWatch(const std::weak_ptr<FolderWatch> &owner, Watch
         change.everything = true;
     if (watches == m_loadedWatches)
         gatherChanges(std::move(change));
-    else {
-        watches->pending.everything |= change.everything;
-        watches->pending.itself |= change.itself;
-        if (!watches->pending.everything) {
-            watches->pending.names.unite(change.names);
-            watches->pending.everything = watches->pending.names.size() > 1000;
-        }
-        if (watches->pending.everything)
-            watches->pending.names.clear();
-    }
+    else
+        mergeWatchChanges(watches->pending, change);
 }
 
 void DirectoryModel::gatherChanges(WatchHub::Change change) {
     if (!m_watch || !m_loadedPath.valid() ||
         (!change.everything && !change.itself && change.names.isEmpty()))
         return;
-    m_changes.everything |= change.everything;
-    m_changes.itself |= change.itself;
-    if (!m_changes.everything && !m_changes.itself) {
-        m_changes.names.unite(change.names);
-        m_changes.everything = m_changes.names.size() > 1000;
-    }
-    if (m_changes.everything || m_changes.itself)
-        m_changes.names.clear();
+    mergeWatchChanges(m_changes, change);
     if (m_gatherTimer || m_gatherReady)
         return;
-    m_gatherTimer = new QTimer(this);
-    m_gatherTimer->setSingleShot(true);
-    connect(m_gatherTimer, &QTimer::timeout, this, &DirectoryModel::gatherExpired);
-    m_gatherTimer->start(m_services->gatherInterval);
+    startWatchTimer(m_gatherTimer, this, "", m_services->gatherInterval,
+                    [this] { gatherExpired(); });
 }
 
 void DirectoryModel::gatherExpired() {
-    std::exchange(m_gatherTimer, nullptr)->deleteLater();
+    expireWatchTimer(m_gatherTimer);
     m_gatherReady = true;
     dispatchChanges();
 }
@@ -201,8 +181,7 @@ void DirectoryModel::cancelPendingWatches() {
 }
 
 void DirectoryModel::clearGatheredChanges() {
-    if (m_gatherTimer)
-        delete std::exchange(m_gatherTimer, nullptr);
+    stopWatchTimer(m_gatherTimer);
     m_changes = {};
     m_gatherReady = false;
 }
@@ -252,32 +231,25 @@ void DirectoryModel::mountsChanged() {
         gatherChanges({{}, true, true});
 }
 
-void DirectoryModel::stopPolling() {
-    if (m_pollTimer)
-        delete std::exchange(m_pollTimer, nullptr);
-}
+void DirectoryModel::stopPolling() { stopWatchTimer(m_pollTimer); }
 
 void DirectoryModel::schedulePolling() {
     if (m_watching != Polling || !m_watch || !m_loadedPath.valid() || m_scanRunning || m_pollTimer)
         return;
-    m_pollTimer = new QTimer(this);
-    m_pollTimer->setSingleShot(true);
-    m_pollTimer->setObjectName("fioqml-poll");
-    connect(m_pollTimer, &QTimer::timeout, this, &DirectoryModel::pollExpired);
-    m_pollTimer->start(m_services->pollInterval);
+    startWatchTimer(m_pollTimer, this, "fioqml-poll", m_services->pollInterval,
+                    [this] { pollExpired(); });
 }
 
 void DirectoryModel::pollExpired() {
-    std::exchange(m_pollTimer, nullptr)->deleteLater();
+    expireWatchTimer(m_pollTimer);
     pollFolder();
 }
 
 void DirectoryModel::pollFolder() {
     if (m_watching != Polling || !m_watch || !m_loadedPath.valid() || m_scanRunning)
         return;
-    const auto mount = MountTable::covering(*m_services->mounts->snapshot(), m_loadedPath);
-    const auto key = mount && !mount->local ? mount->path : m_loadedPath.bytes();
-    if (!m_services->reads->stuck(key))
+    const auto route = readRoute(*m_services->mounts->snapshot(), m_loadedPath);
+    if (!m_services->reads->stuck(route.key))
         refreshLoaded();
     else
         schedulePolling();
@@ -515,34 +487,20 @@ void DirectoryModel::requestScan(const Location &path, bool refresh) {
     m_deferred.clear();
     m_deferredScans.clear();
     m_readNames.clear();
-    // Detached work retains the table, even if the application goes away.
-    const auto mounts = m_services->mounts;
-    if (mounts->loaded()) {
+    m_services->whenMountsReady(this, [this, visit, scan, path, refresh](auto result) {
+        if (visit != m_visit || scan != m_scan)
+            return;
+        if (!result.error.isEmpty()) {
+            scanFailed(path, refresh, {result.error, path, {}});
+            return;
+        }
         submitScan(visit, scan, path, refresh);
-        return;
-    }
-    m_services->reads->submit(
-        "fioqml:mount-table", true, this,
-        [mounts](const auto &) {
-            mounts->waitUntilLoaded();
-            return ReadPool::Result{};
-        },
-        [this, visit, scan, path, refresh](auto result) {
-            if (visit != m_visit || scan != m_scan)
-                return;
-            if (!result.error.isEmpty()) {
-                scanFailed(path, refresh, {result.error, path, {}});
-                return;
-            }
-            submitScan(visit, scan, path, refresh);
-        });
+    });
 }
 
 void DirectoryModel::submitScan(quint64 visit, quint64 scan, Location path, bool refresh) {
     const auto mounts = m_services->mounts->snapshot();
-    const auto mount = MountTable::covering(*mounts, path);
-    const bool local = mount && mount->local;
-    const auto key = local || !mount ? path.bytes() : mount->path;
+    const auto route = readRoute(*mounts, path);
     const auto rename = m_rename;
     const auto scanFolder = m_services->scan;
     ScanOptions options;
@@ -552,7 +510,7 @@ void DirectoryModel::submitScan(quint64 visit, quint64 scan, Location path, bool
     options.watches = options.watch ? createWatches() : nullptr;
     options.hub = m_services->hub;
     m_services->reads->submit(
-        key, local, this,
+        route.key, route.local, this,
         [path, mounts, scanFolder, options](const auto &progress) {
             auto current = options;
             current.progress = progress;

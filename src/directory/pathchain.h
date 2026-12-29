@@ -16,6 +16,7 @@ public:
         QList<WatchHub::Handle> handles;
         bool watched = true;
         int error = 0;
+        QList<Location> folders = {};
     };
     using Progress = std::function<void()>;
     // Both functions run in the scan job, before opening the listed folder.

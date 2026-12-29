@@ -17,6 +17,7 @@ struct FolderWatch {
     bool installContents(WatchHub::Handle handle);
     void cancel();
     bool complete() const;
+    bool chainComplete() const;
 
 private:
     mutable std::mutex m_mutex;

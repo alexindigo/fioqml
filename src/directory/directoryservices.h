@@ -4,6 +4,7 @@
 #include "core/mounttable.h"
 #include "io/readpool.h"
 #include "projectionworker.h"
+#include "pathstamp.h"
 
 namespace Fio {
 
@@ -15,12 +16,16 @@ public:
         std::shared_ptr<MountTable::Source> source = {},
         ProjectionWorker::Calculate calculate = ProjectionWorker::calculateListing);
     static DirectoryServices *instance();
+    void whenMountsReady(QObject *requester, ReadPool::Finished finished);
     std::shared_ptr<MountTable> mounts;
     ReadPool *reads;
     ProjectionWorker *projections;
     std::shared_ptr<WatchHub> hub;
     int gatherInterval = 100;
     int pollInterval = 5000;
+    std::function<PathStamp(const Location &, const MountTable::Entries &, WatchHub &,
+                            const std::shared_ptr<FolderWatch> &, const ReadPool::Progress &)>
+        stamp = readPathStamp;
     std::function<ScanResult(const Location &, const MountTable::Entries &, const ScanOptions &)>
         scan = scanFolder;
     std::function<ScanResult(const DeferredScan &, const MountTable::Entries &,

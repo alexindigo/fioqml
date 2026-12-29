@@ -93,9 +93,10 @@ PathChain::Result PathChain::install(const Location &path, WatchHub &hub,
                                      const Progress &progress) {
     Result result;
     if (!path.valid())
-        return {{}, false, EINVAL};
+        return {{}, false, EINVAL, {}};
     const auto chain = edges(path, progress);
     for (const auto &edge : chain) {
+        result.folders.append(edge.folder);
         const int fd = Sys::open(edge.folder.bytes(), O_PATH | O_DIRECTORY | O_CLOEXEC);
         if (fd >= 0) {
             auto handle = hub.watch(fd, subscriber, {false, edge.names});

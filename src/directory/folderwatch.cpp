@@ -32,4 +32,11 @@ bool FolderWatch::complete() const {
                        [](const auto &handle) { return handle.active(); });
 }
 
+bool FolderWatch::chainComplete() const {
+    std::lock_guard lock(m_mutex);
+    return !m_cancelled && m_chain.watched &&
+           std::all_of(m_chain.handles.cbegin(), m_chain.handles.cend(),
+                       [](const auto &handle) { return handle.active(); });
+}
+
 } // namespace Fio

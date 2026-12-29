@@ -18,6 +18,8 @@ fio_test(projection)
 fio_test(model)
 fio_test(watch)
 fio_test(modelwatch)
+fio_test(pathwatcher)
+set_tests_properties(pathwatcher PROPERTIES TIMEOUT 120)
 set_tests_properties(modelwatch PROPERTIES TIMEOUT 120)
 set_tests_properties(watch PROPERTIES TIMEOUT 120)
 
