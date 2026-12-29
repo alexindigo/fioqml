@@ -51,6 +51,23 @@ target_include_directories(fioqml PUBLIC
 target_compile_options(fioqml PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fioqml PROPERTIES VERSION "${PROJECT_VERSION}" SOVERSION 0)
 
+set(FIO_QML_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/qt6/qml")
+set_target_properties(fioqmlplugin PROPERTIES INSTALL_RPATH "$ORIGIN/../../..")
+install(TARGETS fioqml LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+install(TARGETS fioqmlplugin LIBRARY DESTINATION "${FIO_QML_INSTALL_DIR}/Fio")
+install(FILES "${CMAKE_BINARY_DIR}/qml/Fio/qmldir"
+    "${CMAKE_BINARY_DIR}/qml/Fio/fioqml.qmltypes" DESTINATION "${FIO_QML_INSTALL_DIR}/Fio")
+install(FILES README.md UPSTREAM.md CHANGELOG.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/fioqml")
+
+option(FIO_BUILD_EXAMPLES "Build the browser example" OFF)
+if(FIO_BUILD_EXAMPLES OR BUILD_TESTING)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+endif()
+if(FIO_BUILD_EXAMPLES)
+    add_subdirectory(examples/browser)
+endif()
+
 if(BUILD_TESTING)
     target_compile_definitions(fioqml PRIVATE FIO_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)

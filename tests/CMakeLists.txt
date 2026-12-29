@@ -32,3 +32,27 @@ fio_test(hang)
 add_dependencies(test_hang hangfs)
 target_compile_definitions(test_hang PRIVATE HANGFS_PROGRAM="$<TARGET_FILE:hangfs>")
 set_tests_properties(hang PROPERTIES TIMEOUT 120)
+
+fio_test(consumer)
+target_link_libraries(test_consumer PRIVATE Qt6::Quick Qt6::QuickControls2)
+qt_add_resources(test_consumer consumer PREFIX "/browser"
+    BASE "${PROJECT_SOURCE_DIR}/examples/browser"
+    FILES "${PROJECT_SOURCE_DIR}/examples/browser/FileList.qml"
+    "${PROJECT_SOURCE_DIR}/examples/browser/Main.qml")
+qt_add_resources(test_consumer consumer_window PREFIX "/tests" FILES consumer.qml)
+set_tests_properties(consumer PROPERTIES TIMEOUT 120)
+
+qt_add_executable(test_install test_install.cpp)
+target_link_libraries(test_install PRIVATE Qt6::Test)
+target_compile_options(test_install PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(test_install PRIVATE
+    FIO_BUILD_DIR="${CMAKE_BINARY_DIR}" FIO_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    FIO_LIBDIR="${CMAKE_INSTALL_LIBDIR}" FIO_QMLDIR="${FIO_QML_INSTALL_DIR}"
+    FIO_DOCDIR="${CMAKE_INSTALL_DOCDIR}" FIO_DATADIR="${CMAKE_INSTALL_DATADIR}")
+add_dependencies(test_install fioqmlplugin)
+if(FIO_BUILD_EXAMPLES)
+    add_dependencies(test_install fioqml-browser)
+    target_compile_definitions(test_install PRIVATE FIO_BROWSER_PROGRAM="$<TARGET_FILE:fioqml-browser>")
+endif()
+add_test(NAME install COMMAND test_install)
+set_tests_properties(install PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
