@@ -97,7 +97,10 @@ public:
     void refreshLoaded();
     void applyEntryRenamed(const Entry &oldEntry, const Entry &newEntry);
     bool showsFolder(const EntryFacts &folder) const;
-    void recheck(QSet<QByteArray> names, std::function<void()> done);
+    void recheck(QSet<QByteArray> names, std::function<void()> done,
+                 QSet<quintptr> allowedHolds = {});
+    void holdNames(quintptr hold, const QSet<QByteArray> &names);
+    void releaseNames(quintptr hold, bool refresh = true);
 
 signals:
     void pathChanged();
@@ -112,11 +115,12 @@ private:
     void changePath(const QVariant &value, const Location &requested, bool empty);
     void applyPendingPath();
     void restoreLoadedEntries();
+    QList<Entry> renamedLoadedEntries() const;
     void clearListing();
     void requestScan(const Location &path, bool refresh);
     void submitScan(quint64 visit, quint64 scan, Location path, bool refresh);
-    void scanFinished(quint64 visit, quint64 scan, quint64 rename, Location path, bool refresh,
-                      ScanResult result);
+    void scanFinished(quint64 visit, quint64 listing, quint64 scan, quint64 rename, Location path,
+                      bool refresh, ScanResult result);
     void scanFailed(Location path, bool refresh, ScanError error);
     void applyScanFailure(Location path, bool refresh, ScanError error);
     void finishScan();
@@ -141,8 +145,9 @@ private:
     void pollFolder();
     QList<DeferredScan> currentDeferred(quint64 scan, const QList<DeferredScan> &groups) const;
     ScanResult mergeNamed(ScanResult result);
-    void submitDeferred(quint64 visit, quint64 scan, const QList<DeferredScan> &groups);
-    void deferredFinished(quint64 visit, quint64 scan, const DeferredScan &group,
+    void submitDeferred(quint64 visit, quint64 listing, quint64 scan,
+                        const QList<DeferredScan> &groups);
+    void deferredFinished(quint64 visit, quint64 listing, quint64 scan, const DeferredScan &group,
                           ScanResult result);
     ScanResult deferredTimedOut(const DeferredScan &group) const;
     void settingsUpdated();
@@ -150,12 +155,15 @@ private:
     void projectionFinished(ProjectionOutput output);
     void applyProjection(ProjectionOutput output);
     void adoptProjectionState(const ProjectionContext &context, int hiddenCount, int excludedCount);
-    bool applySmallSteps(const ProjectionOutput &output, quint64 visit);
-    bool applyBulkSteps(const ProjectionOutput &output, quint64 visit);
-    void applyLayout(const ListingLayout &layout);
+    bool applySmallSteps(const ProjectionOutput &output, quint64 visit, quint64 listing);
+    bool applyBulkSteps(const ProjectionOutput &output, quint64 visit, quint64 listing);
+    bool applyLayout(const ListingLayout &layout, quint64 visit, quint64 listing);
+    bool currentListing(quint64 visit, quint64 listing) const;
     void rebuildIndex() const;
     static QVariantMap errorMap(const ScanError &error);
     static QList<Entry> preservePendingFacts(QList<Entry> entries, const QList<Entry> &known);
+    QSet<QByteArray> heldNames(const QSet<quintptr> &allowed = {}) const;
+    void preserveHeldEntries(ScanResult &result);
 
     DirectoryServices *m_services;
     QPointer<ModelRegistry> m_registry;
@@ -163,8 +171,12 @@ private:
         quint64 scan = 0;
         QSet<QByteArray> names;
         std::function<void()> done;
+        QSet<quintptr> allowedHolds;
     };
     QList<Recheck> m_rechecks;
+    QHash<quintptr, QSet<QByteArray>> m_holds;
+    QSet<quintptr> m_readAllowedHolds;
+    bool m_repeatHeldScan = false;
     QVariant m_path = QString();
     Location m_requested;
     Location m_loadedPath;
@@ -188,6 +200,7 @@ private:
     int m_hiddenCount = 0;
     int m_excludedCount = 0;
     quint64 m_visit = 0;
+    quint64 m_listing = 0;
     quint64 m_scan = 0;
     quint64 m_rename = 0;
     bool m_scanRunning = false;

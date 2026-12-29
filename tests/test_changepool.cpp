@@ -37,6 +37,38 @@ static QVariantMap answerChange(const ChangePool::Progress &) { return operation
 class ChangePoolTest : public QObject {
     Q_OBJECT
 private slots:
+    void queuedTasksEndWhenPoolGoes() {
+        auto gate = std::make_shared<ChangeGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto pool = std::make_unique<ChangePool>();
+        auto running = changeTask(), queued = changeTask();
+        pool->submit("folder", running, blockedChange(gate));
+        QTRY_COMPARE(gate->entered.load(), 1);
+        std::atomic<bool> called = false;
+        pool->submit("folder", queued, [&](auto) {
+            called = true;
+            return operationResult("done");
+        });
+        int ended = 0;
+        auto raw = pool.get();
+        queued->observe([&] {
+            if (!queued->state().running) {
+                QCOMPARE(raw->threads(), 1);
+                ++ended;
+            }
+        });
+        pool.reset();
+        QVERIFY(!queued->state().running);
+        QVERIFY(!queued->state().started);
+        QCOMPARE(queued->state().result.value("status").toString(), "cancelled");
+        QCOMPARE(ended, 1);
+        QVERIFY(running->state().running);
+        gate->release();
+        QTRY_VERIFY(!running->state().running);
+        QVERIFY(!called.load());
+        QCOMPARE(ended, 1);
+    }
+
     void completionWaitDoesNotHoldFolderQueue() {
         ChangePool pool;
         std::function<void()> applied;

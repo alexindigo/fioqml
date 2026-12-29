@@ -42,6 +42,8 @@ public:
     Q_INVOKABLE Fio::FileOperation *makePath(const QVariant &path, QObject *owner = nullptr);
     Q_INVOKABLE Fio::FileOperation *makeFolder(const QVariant &parent, const QString &name,
                                                QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *rename(const Fio::Entry &entry, const QString &newName,
+                                           QObject *owner = nullptr);
 signals:
     void runningChanged();
     void finished(Fio::FileOperation *operation, const QVariantMap &result);

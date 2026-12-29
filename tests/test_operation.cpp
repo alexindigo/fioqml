@@ -9,7 +9,9 @@
 #include "io/fileoperation.h"
 #include "qml/files.h"
 #include "operations/makefolder.h"
+#include "operations/rename.h"
 #include "io/writing.h"
+#include "io/facts.h"
 #include <QPointer>
 #include <QProcess>
 #include <QQmlComponent>
@@ -113,9 +115,708 @@ static void modelScanGate(DirectoryServices &services, const std::shared_ptr<Ope
     };
 }
 
+static Entry readEntry(const Location &path) {
+    Entry entry;
+    std::thread worker([&] { entry = statItem(path, {}).value("entry").value<Entry>(); });
+    worker.join();
+    return entry;
+}
+
+static std::unique_ptr<FileOperation> delayedRename(DirectoryServices &services, const Entry &entry,
+                                                    const QString &name,
+                                                    const std::shared_ptr<OperationGate> &gate,
+                                                    bool before = false) {
+    const auto task = std::make_shared<Task>(Task::Kind::Change);
+    const auto hold = services.models->holdRequest();
+    auto view = std::make_unique<FileOperation>(task);
+    services.changes->submit(entry.location().parent().bytes(), task,
+                             [entry, name, task, hold, gate, before](const auto &progress) {
+                                 Sys::ScopedHook hook([gate, before](const auto &call, auto phase) {
+                                     if (call.kind == Sys::CallKind::RenameNoReplace &&
+                                         phase == (before ? Sys::Phase::Before : Sys::Phase::After))
+                                         gate->wait();
+                                     return 0;
+                                 });
+                                 return renameEntry(entry, entry.location().parent().child(name),
+                                                    task, progress, hold);
+                             });
+    return view;
+}
+
 class OperationTest : public QObject {
     Q_OBJECT
 private slots:
+    void unstartedItemResultsKeepRequestOrder_data() {
+        QTest::addColumn<QString>("status");
+        QTest::addColumn<QByteArray>("code");
+        QTest::newRow("cancelled") << QString("cancelled") << QByteArray();
+        QTest::newRow("busy") << QString("failed") << QByteArray("busy");
+    }
+    void unstartedItemResultsKeepRequestOrder() {
+        QFETCH(QString, status);
+        QFETCH(QByteArray, code);
+        const QList<Location> paths{Location::fromBytes("/first-\xff"),
+                                    Location::fromBytes("/second"),
+                                    Location::fromBytes("/first-\xff")};
+        const auto result = unstartedItemsResult(paths, status, code);
+        QCOMPARE(result.value("status").toString(), status);
+        QCOMPARE(result.value("code").toString().toLatin1(), code);
+        QCOMPARE(result.value("location").value<Location>(), paths.first());
+        const auto items = result.value("items").toList();
+        QCOMPARE(items.size(), paths.size());
+        for (int i = 0; i < paths.size(); ++i) {
+            const auto item = items[i].toMap();
+            QCOMPARE(item.value("location").value<Location>(), paths[i]);
+            QCOMPARE(item.value("status").toString(), "untouched");
+            QCOMPARE(item.value("places").toList(), QVariantList{QVariant::fromValue(paths[i])});
+            QCOMPARE(item.value("removed").toInt(), 0);
+            QCOMPARE(item.value("failed").toInt(), code.isEmpty() ? 0 : 1);
+            QCOMPARE(item.value("failures").toList().size(), code.isEmpty() ? 0 : 1);
+        }
+        const auto empty = unstartedItemsResult({}, status, code);
+        QVERIFY(empty.value("items").toList().isEmpty());
+        QVERIFY(!empty.value("location").value<Location>().valid());
+    }
+
+    void unstartedChangesRetainItems_data() {
+        QTest::addColumn<bool>("rename");
+        QTest::addColumn<QString>("ending");
+        for (bool rename : {false, true})
+            for (const auto &ending : {"cancel", "busy", "queued-busy", "destroy"})
+                QTest::newRow((QByteArray(rename ? "rename-" : "folder-") + ending).constData())
+                    << rename << QString::fromLatin1(ending);
+    }
+    void unstartedChangesRetainItems() {
+        QFETCH(bool, rename);
+        QFETCH(QString, ending);
+        QTemporaryDir folder;
+        const Location base(folder.path()), old = base.child("old");
+        QVERIFY(putFile(old.text(), "kept"));
+        const auto entry = readEntry(old);
+        auto now = std::make_shared<std::atomic<qint64>>(0);
+        DirectoryServices services;
+        delete services.changes;
+        services.changes = new ChangePool([now] { return now->load(); }, {1, 2}, &services);
+        Files files(&services, nullptr);
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        blockChange(services, base, gate);
+        QTRY_VERIFY(gate->entered.load());
+        if (ending == "busy") {
+            *now = 5001;
+            services.changes->poll();
+            blockChange(services, base.child("other"), gate);
+            QTRY_COMPARE(services.changes->threads(), 2);
+        }
+        auto operation = std::unique_ptr<FileOperation>(
+            rename ? files.rename(entry, "new")
+                   : files.makeFolder(QVariant::fromValue(base), "new"));
+        QSignalSpy finished(operation.get(), &FileOperation::finished);
+        if (ending == "cancel")
+            operation->cancel();
+        else if (ending == "queued-busy") {
+            *now = 5001;
+            blockChange(services, base.child("other"), gate);
+            services.changes->poll();
+            QTRY_COMPARE(services.changes->threads(), 2);
+        } else if (ending == "destroy") {
+            delete services.changes;
+            services.changes = nullptr;
+        }
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(finished.size(), 1);
+        const bool busy = ending.contains("busy");
+        const auto result = operation->result();
+        QCOMPARE(result.value("status").toString(), busy ? "failed" : "cancelled");
+        QCOMPARE(result.value("code").toString(), busy ? "busy" : "");
+        const auto requested = rename ? old : base.child("new");
+        QCOMPARE(result.value("location").value<Location>(), requested);
+        const auto items = result.value("items").toList();
+        QCOMPARE(items.size(), 1);
+        const auto item = items.first().toMap();
+        QCOMPARE(item.value("location").value<Location>(), requested);
+        QCOMPARE(item.value("status").toString(), "untouched");
+        QCOMPARE(item.value("code").toString(), busy ? "busy" : "");
+        QCOMPARE(item.value("places").toList(), QVariantList{QVariant::fromValue(requested)});
+        QVERIFY(!operation->task()->state().started);
+        QVERIFY(!QFile::exists(base.child("new").text()));
+        gate->release();
+        if (services.changes)
+            QTRY_COMPARE(services.changes->threads(), 0);
+    }
+
+    void failedRenameAndFailedReconciliationStayUnknown() {
+        QTemporaryDir folder;
+        const Location base(folder.path()), old = base.child("old"), next = base.child("new");
+        QVERIFY(putFile(old.text(), "kept"));
+        DirectoryServices services;
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        const auto entry = readEntry(old);
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        auto task = std::make_shared<Task>(Task::Kind::Change);
+        FileOperation operation(task);
+        const auto hold = services.models->holdRequest();
+        std::atomic<bool> moved = false, lookupFailed = false;
+        services.changes->submit(base.bytes(), task, [&](const auto &progress) {
+            Sys::ScopedHook hook([&](const auto &call, auto phase) {
+                if (phase == Sys::Phase::After && call.kind == Sys::CallKind::RenameNoReplace &&
+                    call.result == 0) {
+                    moved = true;
+                    return EIO;
+                }
+                if (moved && phase == Sys::Phase::Before && call.kind == Sys::CallKind::StatAt &&
+                    call.path == "old") {
+                    lookupFailed = true;
+                    return EIO;
+                }
+                return 0;
+            });
+            return renameEntry(entry, next, task, progress, hold);
+        });
+        QTRY_VERIFY(!operation.running());
+        QVERIFY(moved && lookupFailed);
+        const auto result = operation.result();
+        QCOMPARE(result.value("status").toString(), "failed");
+        const auto item = result.value("items").toList().first().toMap();
+        QCOMPARE(item.value("status").toString(), "unknown");
+        QCOMPARE(item.value("places").toList(),
+                 (QVariantList{QVariant::fromValue(old), QVariant::fromValue(next)}));
+        QVERIFY(!result.value("entry").value<Entry>().data());
+        QCOMPARE(renamed.size(), 0);
+        QVERIFY(model.indexOf(QVariant::fromValue(next)) >= 0);
+        QCOMPARE(model.indexOf(QVariant::fromValue(old)), -1);
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QTRY_COMPARE(services.changes->threads(), 0);
+    }
+
+    void registryCanDieInsideRecheckSignal() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        DirectoryServices services;
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        auto registry = std::make_unique<ModelRegistry>();
+        registry->add(&model);
+        FolderChange change;
+        change.names = {"new"};
+        std::thread worker([&] {
+            Descriptor folder(Sys::open(base.bytes(), O_PATH | O_DIRECTORY));
+            change.folder = *openedIdentity(folder.get());
+        });
+        worker.join();
+        int done = 0;
+        connect(&model, &DirectoryModel::stateChanged, this, [&] {
+            if (model.refreshing())
+                registry.reset();
+        });
+        registry->recheck({change}, [&] { ++done; });
+        QVERIFY(!registry);
+        QCOMPARE(done, 1);
+        QTRY_VERIFY(!model.refreshing());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCOMPARE(done, 1);
+    }
+
+    void registryCanDieInsideHoldReleaseSignal() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        DirectoryServices services;
+        DirectoryModel first(&services, nullptr), second(&services, nullptr);
+        for (auto model : {&first, &second}) {
+            model->setWatch(false);
+            model->setPath(QVariant::fromValue(base));
+            QTRY_COMPARE(model->status(), DirectoryModel::Ready);
+        }
+        auto registry = std::make_unique<ModelRegistry>();
+        registry->add(&first);
+        registry->add(&second);
+        FolderChange change;
+        change.names = {"old", "new"};
+        const auto request = registry->holdRequest();
+        auto task = std::make_shared<Task>(Task::Kind::Change);
+        task->begin();
+        std::atomic<bool> acknowledged = false;
+        std::thread worker([&] {
+            Descriptor folder(Sys::open(base.bytes(), O_PATH | O_DIRECTORY));
+            change.folder = *openedIdentity(folder.get());
+            QList<FolderChange> changes{change};
+            request(changes, task);
+            acknowledged = true;
+        });
+        const auto release = qScopeGuard([&] {
+            registry.reset();
+            worker.join();
+        });
+        QTRY_VERIFY(acknowledged.load());
+        for (auto model : {&first, &second}) {
+            model->refresh();
+            QTRY_VERIFY(!model->refreshing());
+            connect(model, &DirectoryModel::stateChanged, this, [&, model] {
+                if (model->refreshing())
+                    registry.reset();
+            });
+        }
+        task->inactive();
+        QTRY_VERIFY(!registry);
+        QTRY_VERIFY(!first.refreshing() && !second.refreshing());
+        QVERIFY(QFile::rename(base.child("old").text(), base.child("new").text()));
+        for (auto model : {&first, &second}) {
+            model->refresh();
+            QTRY_VERIFY(!model->refreshing());
+            QVERIFY(model->indexOf(QVariant::fromValue(base.child("new"))) >= 0);
+            QCOMPARE(model->indexOf(QVariant::fromValue(base.child("old"))), -1);
+        }
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void changedRenameRechecksModelsWithoutAnnouncement_data() {
+        QTest::addColumn<bool>("folder");
+        QTest::newRow("native-source") << false;
+        QTest::newRow("folder-source") << true;
+    }
+    void changedRenameRechecksModelsWithoutAnnouncement() {
+        QFETCH(bool, folder);
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        const auto old = base.child("old"), next = base.child("new"), saved = base.child("saved");
+        if (folder) {
+            QVERIFY(QDir().mkdir(old.text()));
+            QVERIFY(putFile(old.child("payload").text(), "requested"));
+        } else
+            QVERIFY(putFile(old.text(), "requested"));
+        DirectoryServices services;
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        const auto entry = readEntry(old);
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        auto task = std::make_shared<Task>(Task::Kind::Change);
+        FileOperation operation(task);
+        const auto hold = services.models->holdRequest();
+        auto swapped = std::make_shared<std::atomic<bool>>(false);
+        services.changes->submit(base.bytes(), task, [=](const auto &progress) {
+            Sys::ScopedHook hook([=](const auto &call, auto phase) {
+                if (phase != Sys::Phase::Before)
+                    return 0;
+                if (folder && call.kind == Sys::CallKind::RenameNoReplace)
+                    return EINVAL;
+                if (call.kind ==
+                    (folder ? Sys::CallKind::RenameAt : Sys::CallKind::RenameNoReplace)) {
+                    const bool moved = ::rename(old.bytes(), saved.bytes()) == 0;
+                    *swapped =
+                        moved && (folder ? QDir().mkdir(old.text()) &&
+                                               putFile(old.child("payload").text(), "foreign")
+                                         : putFile(old.text(), "foreign"));
+                }
+                return 0;
+            });
+            return renameEntry(entry, next, task, progress, hold);
+        });
+        bool observed = false;
+        connect(&operation, &FileOperation::finished, this, [&](const auto &) {
+            const int row = model.indexOf(QVariant::fromValue(next));
+            const auto current = model.get(row).toMap().value("entry").value<Entry>();
+            observed = row >= 0 && current.data() && current.data()->own &&
+                       !sameFile(*current.data()->own, *entry.data()->own) &&
+                       model.indexOf(QVariant::fromValue(old)) == -1;
+        });
+        QTRY_VERIFY(!operation.running());
+        QVERIFY(swapped->load());
+        QVERIFY(observed);
+        QCOMPARE(renamed.count(), 0);
+        QCOMPARE(operation.result().value("status").toString(), "failed");
+        QCOMPARE(operation.result().value("code").toString(), "changed");
+        QVERIFY(!operation.result().value("entry").value<Entry>().data());
+        QFile kept((folder ? saved.child("payload") : saved).text());
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), "requested");
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void holdWithoutApplicationAndApplicationGone_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("without-application") << QString("--hold-no-app");
+        QTest::newRow("application-gone") << QString("--hold-app-gone");
+    }
+    void holdWithoutApplicationAndApplicationGone() {
+        QFETCH(QString, mode);
+        QProcess process;
+        process.start(QCoreApplication::applicationFilePath(), {mode});
+        QVERIFY(process.waitForStarted());
+        QVERIFY(process.waitForFinished(30000));
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(process.exitCode(), 0);
+    }
+
+    void inactiveNotificationIsOnceAndCanPrecedeRegistration() {
+        for (bool earlier : {false, true}) {
+            Task task(Task::Kind::Change);
+            int calls = 0;
+            if (earlier)
+                task.inactive();
+            task.onInactive([&] { ++calls; });
+            task.inactive();
+            task.inactive();
+            QCOMPARE(calls, 1);
+        }
+        Task task(Task::Kind::Change);
+        auto owner = std::make_shared<int>(1);
+        std::weak_ptr<int> weak = owner;
+        task.onInactive([owner] {});
+        owner.reset();
+        QVERIFY(!weak.expired());
+        task.finish(operationResult("done"));
+        QVERIFY(weak.expired());
+        int late = 0;
+        task.onInactive([&] { ++late; });
+        task.inactive();
+        QCOMPARE(late, 0);
+    }
+
+    void renameUpdatesAliasesUnwatchedAndFilteredModels_data() {
+        QTest::addColumn<bool>("filtered");
+        QTest::newRow("shown") << false;
+        QTest::newRow("filtered") << true;
+    }
+    void renameUpdatesAliasesUnwatchedAndFilteredModels() {
+        QFETCH(bool, filtered);
+        QTemporaryDir directory;
+        const auto raw = QFile::encodeName(directory.path()) + "/raw-\xff";
+        QCOMPARE(::mkdir(raw, 0700), 0);
+        const auto cleanup = qScopeGuard([&] {
+            ::unlink((raw + "/.new").constData());
+            ::unlink((raw + "/new").constData());
+            ::unlink((raw + "/alias").constData());
+            ::rmdir(raw);
+        });
+        const auto base = Location::fromBytes(raw);
+        const int fd = ::open((raw + "/old").constData(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+        QVERIFY(fd >= 0);
+        QCOMPARE(::write(fd, "data", 4), 4);
+        ::close(fd);
+        QCOMPARE(::symlink(".", (raw + "/alias").constData()), 0);
+        const auto alias = base.child("alias");
+        DirectoryServices services;
+        Files files(&services, nullptr);
+        DirectoryModel direct(&services, nullptr), linked(&services, nullptr);
+        direct.setWatch(false);
+        linked.setWatch(false);
+        direct.setPath(QVariant::fromValue(base));
+        linked.setPath(QVariant::fromValue(alias));
+        QTRY_COMPARE(direct.status(), DirectoryModel::Ready);
+        QTRY_COMPARE(linked.status(), DirectoryModel::Ready);
+        const auto old = readEntry(alias.child("old"));
+        QVERIFY(old.data());
+        QPersistentModelIndex selected(
+            direct.index(direct.indexOf(QVariant::fromValue(base.child("old")))));
+        QStringList order;
+        const auto newName = filtered ? ".new" : "new";
+        const auto next = alias.child(newName);
+        connect(&direct, &DirectoryModel::entryRenamed, this, [&](auto before, auto after) {
+            QCOMPARE(before.location(), base.child("old"));
+            QCOMPARE(after.location(), base.child(newName));
+            QCOMPARE(direct.indexOf(QVariant::fromValue(base.child("old"))), -1);
+            QCOMPARE(direct.indexOf(QVariant::fromValue(base.child(newName))) >= 0, !filtered);
+            order.append("direct");
+        });
+        QSignalSpy linkedRename(&linked, &DirectoryModel::entryRenamed);
+        auto operation = std::unique_ptr<FileOperation>(files.rename(old, newName));
+        QSignalSpy finished(operation.get(), &FileOperation::finished);
+        connect(operation.get(), &FileOperation::finished, this, [&](const QVariantMap &result) {
+            QCOMPARE(order, QStringList{"direct"});
+            QCOMPARE(linkedRename.size(), 1);
+            QCOMPARE(result.value("entry").value<Entry>().location(), next);
+            QCOMPARE(linked.indexOf(result.value("entry")) >= 0, !filtered);
+            QCOMPARE(files.running(), 0);
+            order.append("finished");
+        });
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(operation->result().value("status").toString(), "done");
+        QCOMPARE(selected.isValid(), !filtered);
+        if (!filtered)
+            QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "new");
+        QCOMPARE(order, (QStringList{"direct", "finished"}));
+        QVERIFY(next.uri().contains("%FF"));
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void watcherBeforeRenameReportKeepsSelectionAndOtherNamesFlow() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        DirectoryServices services;
+        services.gatherInterval = 0;
+        Files files(&services, nullptr);
+        DirectoryModel model(&services, nullptr);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_COMPARE(model.watching(), DirectoryModel::Live);
+        const auto old = readEntry(base.child("old"));
+        QPersistentModelIndex selected(model.index(0));
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto operation = delayedRename(services, old, "new", gate);
+        QTRY_VERIFY(gate->entered.load());
+        QVERIFY(putFile(base.child("other").text()));
+        QTRY_VERIFY(model.indexOf(QVariant::fromValue(base.child("other"))) >= 0);
+        QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "old");
+        QCOMPARE(removed.size(), 0);
+        QCOMPARE(inserted.size(), 1); // Only the independent name was inserted.
+        QVERIFY(operation->running());
+        model.refresh();
+        QTRY_VERIFY(!model.refreshing());
+        QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "old");
+        model.setDescending(true);
+        QTRY_COMPARE(model.data(model.index(0), DirectoryModel::NameRole).toString(), "other");
+        QCOMPARE(removed.size(), 0);
+        gate->release();
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(renamed.size(), 1);
+        QCOMPARE(removed.size(), 0);
+        QCOMPARE(inserted.size(), 1);
+        QVERIFY(selected.isValid());
+        QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "new");
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void heldModelCanNavigateOrDie_data() {
+        QTest::addColumn<bool>("destroy");
+        QTest::newRow("navigate") << false;
+        QTest::newRow("destroy") << true;
+    }
+    void heldModelCanNavigateOrDie() {
+        QFETCH(bool, destroy);
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        DirectoryServices services;
+        auto model = std::make_unique<DirectoryModel>(&services, nullptr);
+        model->setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model->status(), DirectoryModel::Ready);
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto operation = delayedRename(services, readEntry(base.child("old")), "new", gate);
+        QTRY_VERIFY(gate->entered.load());
+        if (destroy)
+            model.reset();
+        else
+            model->setPath("");
+        gate->release();
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(operation->result().value("status").toString(), "done");
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void renameCannotRewritePendingNavigationSource() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        const auto other = base.child("other");
+        QVERIFY(QDir().mkdir(other.text()));
+        QVERIFY(putFile(base.child("old").text(), "A"));
+        QVERIFY(putFile(other.child("old").text(), "B"));
+        auto gate = std::make_shared<OperationGate>();
+        DirectoryServices services(nullptr, {}, {}, {}, [gate, other](auto input) {
+            const bool pending = input.context.folder == other;
+            auto result = ProjectionWorker::calculateListing(std::move(input));
+            if (pending)
+                gate->wait();
+            return result;
+        });
+        const auto release = qScopeGuard([&] { gate->release(); });
+        Files files(&services, nullptr);
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        model.setPath(QVariant::fromValue(other));
+        QTRY_VERIFY(gate->entered.load());
+        bool rechecking = false;
+        services.changes->setCompletion([&](const auto &changes, auto done) {
+            services.models->recheck(changes, std::move(done));
+            rechecking = true;
+        });
+        auto operation =
+            std::unique_ptr<FileOperation>(files.rename(readEntry(base.child("old")), "new"));
+        QTRY_VERIFY(rechecking);
+        QVERIFY(operation->running());
+        gate->release();
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(model.loadedPath(), other);
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.data(model.index(0), DirectoryModel::NameRole).toString(), "old");
+        QCOMPARE(model.data(model.index(0), DirectoryModel::EntryRole).value<Entry>().location(),
+                 other.child("old"));
+        QFile file(other.child("old").text());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), "B");
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void readOrProjectionStartedBeforeHoldCannotPublishRename_data() {
+        QTest::addColumn<bool>("projection");
+        QTest::newRow("scan") << false;
+        QTest::newRow("projection") << true;
+    }
+    void readOrProjectionStartedBeforeHoldCannotPublishRename() {
+        QFETCH(bool, projection);
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        auto readGate = std::make_shared<OperationGate>();
+        auto changeGate = std::make_shared<OperationGate>();
+        auto enabled = std::make_shared<std::atomic<bool>>(false);
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [projection, enabled, readGate](auto input) {
+                auto result = ProjectionWorker::calculateListing(std::move(input));
+                if (projection && enabled->exchange(false))
+                    readGate->wait();
+                return result;
+            });
+        const auto release = qScopeGuard([&] {
+            readGate->release();
+            changeGate->release();
+        });
+        DirectoryModel model(&services, nullptr);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        if (projection)
+            *enabled = true;
+        else
+            services.scan = [readGate, enabled](const auto &path, const auto &mounts,
+                                                const auto &options) {
+                auto result = scanFolder(path, mounts, options);
+                if (!enabled->exchange(true))
+                    readGate->wait();
+                return result;
+            };
+        QPersistentModelIndex selected(model.index(0));
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        model.refresh();
+        QTRY_VERIFY(readGate->entered.load());
+        auto operation = delayedRename(services, readEntry(base.child("old")), "new", changeGate);
+        QTRY_VERIFY(changeGate->entered.load());
+        readGate->release();
+        QTRY_VERIFY(!model.refreshing());
+        QCOMPARE(removed.size(), 0);
+        QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "old");
+        changeGate->release();
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(removed.size(), 0);
+        QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "new");
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void oneHoldCannotReleaseAnother() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        DirectoryServices services;
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        model.holdNames(1, {"old", "new"});
+        model.holdNames(2, {"old", "new"});
+        QCOMPARE(::rename(base.child("old").bytes(), base.child("new").bytes()), 0);
+        bool checked = false;
+        model.recheck({"old", "new"}, [&] { checked = true; }, {1});
+        QTRY_VERIFY(checked);
+        QVERIFY(model.indexOf(QVariant::fromValue(base.child("old"))) >= 0);
+        model.releaseNames(1);
+        model.refresh();
+        QTRY_VERIFY(!model.refreshing());
+        QVERIFY(model.indexOf(QVariant::fromValue(base.child("old"))) >= 0);
+        model.releaseNames(2);
+        QTRY_VERIFY(model.indexOf(QVariant::fromValue(base.child("new"))) >= 0);
+        QCOMPARE(model.indexOf(QVariant::fromValue(base.child("old"))), -1);
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void failedRecheckStillWaitsForRenameAnnouncement() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        auto gate = std::make_shared<OperationGate>();
+        auto blockProjection = std::make_shared<std::atomic<bool>>(false);
+        DirectoryServices services(nullptr, {}, {}, {}, [gate, blockProjection](auto input) {
+            auto result = ProjectionWorker::calculateListing(std::move(input));
+            if (blockProjection->exchange(false))
+                gate->wait();
+            return result;
+        });
+        const auto release = qScopeGuard([&] { gate->release(); });
+        Files files(&services, nullptr);
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        services.scan = [](const auto &path, const auto &, const auto &) {
+            ScanResult result;
+            result.error = {"permission", path, {}};
+            return result;
+        };
+        *blockProjection = true;
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        auto operation =
+            std::unique_ptr<FileOperation>(files.rename(readEntry(base.child("old")), "new"));
+        QTRY_VERIFY(gate->entered.load());
+        QTRY_VERIFY(model.stale());
+        QCOMPARE(renamed.size(), 0);
+        QVERIFY(operation->running());
+        gate->release();
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(operation->result().value("status").toString(), "done");
+        QCOMPARE(renamed.size(), 1);
+        QVERIFY(model.indexOf(QVariant::fromValue(base.child("new"))) >= 0);
+        QCOMPARE(model.indexOf(QVariant::fromValue(base.child("old"))), -1);
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void inactiveRenameReleasesNamesAndLaterAnnounces() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text()));
+        auto now = std::make_shared<std::atomic<qint64>>(0);
+        DirectoryServices services;
+        delete services.changes;
+        services.changes = new ChangePool([now] { return now->load(); }, {}, &services);
+        services.changes->setCompletion([&](const auto &changes, auto done) {
+            services.models->recheck(changes, std::move(done));
+        });
+        services.gatherInterval = 0;
+        DirectoryModel model(&services, nullptr);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto operation = delayedRename(services, readEntry(base.child("old")), "new", gate, true);
+        QTRY_VERIFY(gate->entered.load());
+        QCOMPARE(::rename(base.child("old").bytes(), base.child("saved").bytes()), 0);
+        *now = 5001;
+        services.changes->poll();
+        QTRY_COMPARE(model.indexOf(QVariant::fromValue(base.child("old"))), -1);
+        QTRY_VERIFY(model.indexOf(QVariant::fromValue(base.child("saved"))) >= 0);
+        QCOMPARE(::rename(base.child("saved").bytes(), base.child("old").bytes()), 0);
+        QTRY_VERIFY(model.indexOf(QVariant::fromValue(base.child("old"))) >= 0);
+        QVERIFY(operation->running());
+        gate->release();
+        QTRY_VERIFY(!operation->running());
+        QCOMPARE(renamed.size(), 1);
+        QVERIFY(model.indexOf(QVariant::fromValue(base.child("new"))) >= 0);
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
     void modelsAndWatchersCanOutliveServices() {
         QTemporaryDir directory;
         auto services = std::make_unique<DirectoryServices>();
@@ -472,6 +1173,61 @@ private slots:
         engine.evaluate("create = null");
         collect(engine);
         model.setPath("");
+        QTRY_COMPARE(DirectoryServices::instance()->reads->threads(), 0);
+    }
+
+    void javascriptRenameSurvivesOwnerAndCollection() {
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(putFile(base.child("old").text(), "kept"));
+        QQmlEngine engine;
+        auto files = qmlFiles(engine, base);
+        QVERIFY(files);
+        DirectoryModel model;
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        auto gate = std::make_shared<OperationGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        blockChange(*DirectoryServices::instance(), base, gate);
+        QTRY_VERIFY(gate->entered.load());
+        engine.globalObject().setProperty("model", engine.newQObject(&model));
+        auto owner = std::make_unique<QObject>();
+        engine.globalObject().setProperty("owner", engine.newQObject(owner.get()));
+        const auto setup = engine.evaluate(
+            "var answer = null; var returned = false; var order = [];"
+            "model.entryRenamed.connect(function(before, after) {"
+            " if (model.indexOf(after) >= 0 && model.indexOf(before) < 0) order.push('renamed');"
+            "});"
+            "var change = Files.rename(model.get(0).entry, 'new', owner);"
+            "change.finished.connect(function(result) {"
+            " if (returned && model.indexOf(result.entry) >= 0) order.push('operation');"
+            " answer = result;"
+            "});"
+            "Files.finished.connect(function(view, result) {"
+            " if (result.entry.name === 'new') order.push('files');"
+            "}); returned = true;");
+        QVERIFY2(!setup.isError(), qPrintable(setup.toString()));
+        QPointer<FileOperation> view =
+            qobject_cast<FileOperation *>(engine.globalObject().property("change").toQObject());
+        QVERIFY(view);
+        engine.evaluate("change = null");
+        owner.reset();
+        collect(engine);
+        QVERIFY(view);
+        gate->release();
+        QTRY_VERIFY(!engine.globalObject().property("answer").isNull());
+        QVERIFY(engine
+                    .evaluate("answer.status === 'done' && answer.entry.name === 'new'"
+                              " && order.join(',') === 'renamed,operation,files'"
+                              " && Files.running === 0")
+                    .toBool());
+        collect(engine);
+        QTRY_VERIFY(view.isNull());
+        QFile saved(base.child("new").text());
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), "kept");
+        QTRY_COMPARE(DirectoryServices::instance()->changes->threads(), 0);
         QTRY_COMPARE(DirectoryServices::instance()->reads->threads(), 0);
     }
 
@@ -1171,5 +1927,49 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(OperationTest)
+static int holdChild(int argc, char **argv, bool withApp) {
+    auto app = withApp ? std::make_unique<QCoreApplication>(argc, argv) : nullptr;
+    auto registry = std::make_unique<ModelRegistry>(app.get());
+    const auto request = registry->holdRequest();
+    auto task = std::make_shared<Task>(Task::Kind::Change);
+    QTemporaryDir directory;
+    const Location base(directory.path());
+    if (!directory.isValid() || !putFile(base.child("old").text(), "kept"))
+        return 1;
+    ChangeResult result;
+    std::atomic<bool> returned = false;
+    std::thread worker([&] {
+        const auto entry = statItem(base.child("old"), {}).value("entry").value<Entry>();
+        task->begin();
+        result = renameEntry(entry, base.child("new"), task, {}, request);
+        task->finish(result.result);
+        returned = true;
+    });
+    if (withApp) {
+        while (!registry->pendingHolds())
+            std::this_thread::yield();
+        if (returned)
+            std::abort();
+        // The app owns the registry; destroy it without running its queued hold.
+        registry.release();
+        app.reset();
+    }
+    worker.join();
+    QFile file(base.child("new").text());
+    return returned && result.result.value("status").toString() == "done" &&
+                   file.open(QIODevice::ReadOnly) && file.readAll() == "kept" &&
+                   !QFile::exists(base.child("old").text())
+               ? 0
+               : 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && QByteArray(argv[1]) == "--hold-no-app")
+        return holdChild(argc, argv, false);
+    if (argc == 2 && QByteArray(argv[1]) == "--hold-app-gone")
+        return holdChild(argc, argv, true);
+    QCoreApplication app(argc, argv);
+    OperationTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "test_operation.moc"

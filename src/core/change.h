@@ -5,10 +5,12 @@
 
 namespace Fio {
 
+struct RenameHold;
 struct FolderChange {
     EntryFacts folder;
     QSet<QByteArray> names;
     QList<QPair<Entry, Entry>> renames;
+    std::shared_ptr<RenameHold> hold = {};
 };
 
 struct ChangeResult {

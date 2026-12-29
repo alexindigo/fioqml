@@ -31,14 +31,41 @@ void Task::cancel() {
         result = m_cancelResult;
         observer = m_observer;
     }
-    if (end)
-        finish(result ? result() : operationResult("cancelled"));
-    else if (observer)
+    if (end) {
+        if (result)
+            finish(result());
+        else
+            finishNotStarted("cancelled");
+    } else if (observer) {
         observer();
+    }
 }
 bool Task::cancelled() const {
     std::lock_guard lock(m_mutex);
     return m_state.cancelling || !m_state.running;
+}
+void Task::onInactive(std::function<void()> inactive) {
+    bool already;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_state.running)
+            return;
+        already = m_wasInactive;
+        if (!already)
+            m_inactive = inactive;
+    }
+    if (already && inactive)
+        inactive();
+}
+void Task::inactive() {
+    std::function<void()> callback;
+    {
+        std::lock_guard lock(m_mutex);
+        m_wasInactive = true;
+        callback = std::exchange(m_inactive, {});
+    }
+    if (callback)
+        callback();
 }
 void Task::progress(qint64 done, qint64 total) {
     std::function<void()> observer;
@@ -62,6 +89,19 @@ void Task::onCancellation(std::function<QVariantMap()> result) {
     if (m_state.running)
         m_cancelResult = std::move(result);
 }
+void Task::onNotStarted(UnstartedResult result) {
+    std::lock_guard lock(m_mutex);
+    m_unstartedResult = std::move(result);
+}
+bool Task::finishNotStarted(const QString &status, const QByteArray &code,
+                            const Location &location) {
+    UnstartedResult result;
+    {
+        std::lock_guard lock(m_mutex);
+        result = m_unstartedResult;
+    }
+    return finish(result ? result(status, code) : operationResult(status, code, location));
+}
 void Task::onEnd(std::function<void()> ended) {
     std::lock_guard lock(m_mutex);
     if (m_state.running)
@@ -78,6 +118,7 @@ bool Task::finish(QVariantMap result) {
         if (m_ended)
             std::exchange(m_ended, {})();
         m_state.running = false;
+        m_inactive = {};
         m_state.result = std::move(result);
         observer = m_observer;
     }

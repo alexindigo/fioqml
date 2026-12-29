@@ -5,7 +5,10 @@
 namespace Fio {
 
 enum class Reconciled { Old, New, Both, Neither, Unknown };
-Reconciled reconcile(const Place &oldPlace, const Place &newPlace, const EntryFacts &item);
+bool namespaceObservationTrusted(std::optional<quint64> magic, int error);
+bool canReconcileNames(const Place &oldPlace, const Place &newPlace, int error);
+Reconciled reconcile(const Place &oldPlace, const Place &newPlace, const EntryFacts &item,
+                     int error);
 std::optional<EntryFacts> openedIdentity(int fd);
 
 } // namespace Fio

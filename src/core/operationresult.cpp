@@ -29,6 +29,25 @@ QVariantMap itemFailure(const Location &location, const QByteArray &code) {
             {"isNetwork", false},
             {"code", QString::fromLatin1(code)}};
 }
+QVariantMap unstartedItemsResult(const QList<Location> &paths, const QString &status,
+                                 const QByteArray &code) {
+    QVariantList items;
+    for (const auto &path : paths) {
+        const QVariantList failures =
+            code.isEmpty() ? QVariantList{}
+                           : QVariantList{QVariantMap{{"location", QVariant::fromValue(path)},
+                                                      {"code", QString::fromLatin1(code)}}};
+        items.append(QVariantMap{{"location", QVariant::fromValue(path)},
+                                 {"status", "untouched"},
+                                 {"code", QString::fromLatin1(code)},
+                                 {"places", QVariantList{QVariant::fromValue(path)}},
+                                 {"removed", 0},
+                                 {"failed", failures.size()},
+                                 {"failures", failures}});
+    }
+    return operationResult(status, code, paths.isEmpty() ? Location() : paths.first(),
+                           {{"items", items}});
+}
 QVariantMap factsResult(const QVariantList &items) {
     qsizetype failed = 0;
     QByteArray code;

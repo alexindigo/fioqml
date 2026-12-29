@@ -30,11 +30,15 @@ struct Place {
     bool valid() const;
 };
 
+// False for the root and for a path ending in "." or "..", whose text names no item.
+bool namesItself(const Location &path);
 Location appendName(const Location &parent, const QByteArray &name);
 Location descriptorLocation(int fd);
 std::optional<struct statx> freshFacts(int fd, const QByteArray &name, int flags, unsigned mask);
 std::optional<EntryFacts> identity(const Place &place);
 bool sameFile(const EntryFacts &left, const EntryFacts &right);
 bool unchanged(const EntryFacts &left, const EntryFacts &right);
+std::optional<QByteArray> temporaryName();
+Place namedPlace(const Place &target, const QByteArray &name);
 
 } // namespace Fio

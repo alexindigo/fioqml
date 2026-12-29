@@ -37,6 +37,7 @@ target_sources(fioqml PRIVATE
     src/core/change.h src/core/change.cpp
     src/directory/modelregistry.h src/directory/modelregistry.cpp
     src/operations/makefolder.h src/operations/makefolder.cpp
+    src/operations/rename.h src/operations/rename.cpp
     src/io/changepool.h src/io/changepool.cpp src/io/writing.h src/io/writing.cpp
     src/core/reconcile.h src/core/reconcile.cpp
     src/operations/renamenoreplace.h src/operations/renamenoreplace.cpp)

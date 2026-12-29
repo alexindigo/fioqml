@@ -155,33 +155,11 @@ LockFile lockFile(const Location &path, const std::shared_ptr<Task> &task,
     return result;
 }
 
-std::optional<QByteArray> temporaryName() {
-    QByteArray bytes(8, Qt::Uninitialized);
-    qsizetype done = 0;
-    while (done < bytes.size()) {
-        const auto count = Sys::random(bytes.data() + done, size_t(bytes.size() - done));
-        if (count < 0 && errno == EINTR)
-            continue;
-        if (count <= 0) {
-            if (!count)
-                errno = EIO;
-            return {};
-        }
-        done += count;
+void nameLeftover(QVariantMap &result, const Place &place, bool uncertain = false) {
+    if (uncertain) {
+        result.insert("places", QVariantList{QVariant::fromValue(place.location)});
+        return;
     }
-    return ".fio-" + bytes.toHex();
-}
-
-Place namedPlace(const Place &target, const QByteArray &name) {
-    Place place;
-    place.folder = Descriptor(Sys::duplicate(target.folder.get()));
-    place.error = place.valid() ? 0 : errno;
-    place.name = name;
-    place.location = appendName(target.location.parent(), name);
-    return place;
-}
-
-void nameLeftover(QVariantMap &result, const Place &place) {
     const auto facts = identity(place);
     if (facts || errno != ENOENT)
         result.insert("places", QVariantList{QVariant::fromValue(place.location)});
@@ -227,11 +205,13 @@ bool revisionMatches(const std::optional<struct statx> &facts, const WriteReques
     return !request.revision || (revision && *revision == *request.revision);
 }
 
-bool installedWrite(const RenameResult &swapped, const Place &target, const EntryFacts &own,
-                    const ChangePool::Progress &progress) {
+bool installedWrite(const RenameResult &swapped, const Place &temporary, const Place &target,
+                    const EntryFacts &own, const ChangePool::Progress &progress) {
     if (swapped.places == Reconciled::New || swapped.places == Reconciled::Both)
         return true;
     if (!swapped.attempted || swapped.places != Reconciled::Unknown)
+        return false;
+    if (!canReconcileNames(temporary, target, swapped.error))
         return false;
     // Not knowing the old name must not hide a confirmed save at the target.
     const auto next = changeStep(progress, [&] { return identity(target); });
@@ -420,11 +400,12 @@ QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task>
         });
         const int renameError = renamed < 0 ? errno : 0;
         swapped = {renameError
-                       ? changeStep(progress, [&] { return reconcile(temporary, target, own); })
+                       ? changeStep(progress,
+                                    [&] { return reconcile(temporary, target, own, renameError); })
                        : Reconciled::New,
                    renameError, true};
     }
-    if (!installedWrite(swapped, target, own, progress)) {
+    if (!installedWrite(swapped, temporary, target, own, progress)) {
         const bool untouched = !swapped.attempted || swapped.places == Reconciled::Old;
         auto result =
             writeFailure(request.path, !untouched                ? QByteArray("unknown")
@@ -433,7 +414,7 @@ QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task>
         if (untouched)
             cleanTemporary(result, temporary, pin.get());
         else
-            nameLeftover(result, temporary);
+            nameLeftover(result, temporary, swapped.places == Reconciled::Unknown);
         return result;
     }
     auto result = syncWritten(target, pin.get(), progress);

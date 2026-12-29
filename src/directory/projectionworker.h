@@ -12,7 +12,9 @@ namespace Fio {
 
 struct ProjectionContext {
     quint64 visit = 0;
+    quint64 listing = 0;
     quint64 scan = 0;
+    quint64 rename = 0;
     bool completesScan = false;
     bool refresh = false;
     bool canWrite = false;

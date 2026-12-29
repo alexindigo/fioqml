@@ -25,6 +25,27 @@ check_partial_up() {
     rmdir -- "$fake"
 }
 
+check_extra_partial_up() {
+    local command=$1 after=$2 fake original status=0
+    fake=$(mktemp -d "$TMPDIR/mount-extra-XXXXXX")
+    original=$(command -v "$command")
+    printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' >"$fake/$command"
+    if [[ $after == yes ]]; then
+        printf '%q "$@"\n' "$original" >>"$fake/$command"
+    fi
+    printf '%s\n' 'exit 42' >>"$fake/$command"
+    chmod 0755 "$fake/$command"
+    if [[ $command == nolinksfs ]]; then
+        FIO_TEST_NOLINKSFS="$fake/$command" "$script" up || status=$?
+    else
+        PATH="$fake:$PATH" "$script" up || status=$?
+    fi
+    [[ $status == 42 ]]
+    check_down
+    rm -- "$fake/$command"
+    rmdir -- "$fake"
+}
+
 workspace=$(realpath -- "${FIO_TEST_WORKSPACE:?FIO_TEST_WORKSPACE is required}")
 [[ $(realpath -- "$0") == "$workspace/src/tests/test_mount_setup.sh" && $(id -u) == 0 ]]
 [[ ${TMPDIR-} == "$workspace/"* && $TMPDIR != "$workspace/" ]]
@@ -36,6 +57,10 @@ check_down
 check_down
 check_partial_up mkfs.vfat
 check_partial_up mount
+for after in no yes; do
+    check_extra_partial_up exportfs "$after"
+    PATH="$(dirname "${FIO_TEST_NOLINKSFS:?}"):$PATH" check_extra_partial_up nolinksfs "$after"
+done
 "$script" up
 "$script" up
 check_down

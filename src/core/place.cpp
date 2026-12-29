@@ -42,6 +42,10 @@ Place Place::open(const Location &path) {
 }
 bool Place::valid() const { return folder.get() >= 0; }
 
+bool namesItself(const Location &path) {
+    const auto name = path.bytes().mid(path.bytes().lastIndexOf('/') + 1);
+    return !name.isEmpty() && name != "." && name != "..";
+}
 Location appendName(const Location &parent, const QByteArray &name) {
     return Location::fromBytes(parent.bytes() + (parent.isRoot() ? "" : "/") + name);
 }
@@ -77,6 +81,32 @@ bool sameFile(const EntryFacts &left, const EntryFacts &right) {
 }
 bool unchanged(const EntryFacts &left, const EntryFacts &right) {
     return sameFile(left, right) && left.changed == right.changed;
+}
+
+std::optional<QByteArray> temporaryName() {
+    QByteArray bytes(8, Qt::Uninitialized);
+    qsizetype done = 0;
+    while (done < bytes.size()) {
+        const auto count = Sys::random(bytes.data() + done, size_t(bytes.size() - done));
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            if (!count)
+                errno = EIO;
+            return {};
+        }
+        done += count;
+    }
+    return ".fio-" + bytes.toHex();
+}
+
+Place namedPlace(const Place &target, const QByteArray &name) {
+    Place place;
+    place.folder = Descriptor(Sys::duplicate(target.folder.get()));
+    place.error = place.valid() ? 0 : errno;
+    place.name = name;
+    place.location = appendName(target.location.parent(), name);
+    return place;
 }
 
 } // namespace Fio

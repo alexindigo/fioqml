@@ -7,6 +7,7 @@
 #include "io/reading.h"
 #include "io/writing.h"
 #include "operations/makefolder.h"
+#include "operations/rename.h"
 #include <QQmlEngine>
 
 namespace Fio {
@@ -95,6 +96,9 @@ FileOperation *Files::makePath(const QVariant &path, QObject *owner) {
 FileOperation *Files::makeFolder(const QVariant &parent, const QString &name, QObject *owner) {
     const auto path = itemLocation(parent).child(name);
     const auto task = std::make_shared<Task>(Task::Kind::Change);
+    task->onNotStarted([path](const auto &status, const auto &code) {
+        return unstartedItemsResult({path}, status, code);
+    });
     const auto mounts = m_services->mounts;
     return change(
         path,
@@ -111,6 +115,22 @@ FileOperation *Files::change(const Location &path, ChangePool::Work work,
     task->progress(0, 1);
     m_services->changes->submit(path.parent().bytes(), task, std::move(work), path);
     return operation;
+}
+
+FileOperation *Files::rename(const Entry &entry, const QString &newName, QObject *owner) {
+    const auto path = entry.location();
+    const auto next = path.parent().child(newName);
+    const auto task = std::make_shared<Task>(Task::Kind::Change);
+    task->onNotStarted([path](const auto &status, const auto &code) {
+        return unstartedItemsResult({path}, status, code);
+    });
+    const auto hold = m_services->models->holdRequest();
+    return change(
+        path,
+        [entry, next, task, hold](const auto &progress) {
+            return renameEntry(entry, next, task, progress, hold);
+        },
+        task, owner);
 }
 
 FileOperation *Files::view(const std::shared_ptr<Task> &task, QObject *owner) {

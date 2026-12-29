@@ -170,17 +170,20 @@ ssize_t random(void *buffer, size_t size) {
                         ::getrandom(buffer, size, 0));
 }
 int renameAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName) {
-    return FIO_SYS_CALL((Call{CallKind::RenameAt, oldFd, oldName}),
-                        ::renameat(oldFd, oldName.constData(), newFd, newName.constData()));
+    return FIO_SYS_CALL(
+        (Call{CallKind::RenameAt, oldFd, oldName, 0, 0, nullptr, -1, newFd, newName}),
+        ::renameat(oldFd, oldName.constData(), newFd, newName.constData()));
 }
 int renameNoReplace(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName) {
-    return FIO_SYS_CALL((Call{CallKind::RenameNoReplace, oldFd, oldName}),
+    return FIO_SYS_CALL((Call{CallKind::RenameNoReplace, oldFd, oldName, RENAME_NOREPLACE, 0,
+                              nullptr, -1, newFd, newName}),
                         static_cast<int>(::syscall(SYS_renameat2, oldFd, oldName.constData(), newFd,
                                                    newName.constData(), RENAME_NOREPLACE)));
 }
 int linkAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName, int flags) {
-    return FIO_SYS_CALL((Call{CallKind::LinkAt, oldFd, oldName, flags}),
-                        ::linkat(oldFd, oldName.constData(), newFd, newName.constData(), flags));
+    return FIO_SYS_CALL(
+        (Call{CallKind::LinkAt, oldFd, oldName, flags, 0, nullptr, -1, newFd, newName}),
+        ::linkat(oldFd, oldName.constData(), newFd, newName.constData(), flags));
 }
 int unlinkAt(int fd, const QByteArray &name, int flags) {
     return FIO_SYS_CALL((Call{CallKind::UnlinkAt, fd, name, flags}),
@@ -190,6 +193,8 @@ int makeDirectoryAt(int fd, const QByteArray &name, mode_t mode) {
     return FIO_SYS_CALL((Call{CallKind::MakeDirectoryAt, fd, name, int(mode)}),
                         ::mkdirat(fd, name.constData(), mode));
 }
-
+int filesystem(int fd, struct statfs *facts) {
+    return FIO_SYS_CALL((Call{CallKind::Filesystem, fd, {}, 0, 0, facts}), ::fstatfs(fd, facts));
+}
 #undef FIO_SYS_CALL
 } // namespace Fio::Sys

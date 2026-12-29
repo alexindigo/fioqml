@@ -15,7 +15,7 @@ bool recordChange(QList<FolderChange> *changes, int folder, const QByteArray &na
             change.names.insert(name);
             return true;
         }
-    changes->append({*facts, {name}, {}});
+    changes->append({*facts, {name}, {}, {}});
     return true;
 }
 

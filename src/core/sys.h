@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/vfs.h>
 #ifdef FIO_TESTING
 #include <functional>
 #endif
@@ -38,7 +39,8 @@ enum class CallKind {
     RenameNoReplace,
     LinkAt,
     UnlinkAt,
-    MakeDirectoryAt
+    MakeDirectoryAt,
+    Filesystem
 };
 enum class Phase { Before, After };
 struct Call {
@@ -49,6 +51,8 @@ struct Call {
     unsigned mask = 0;
     void *output = nullptr;
     qintptr result = -1;
+    int otherFd = -1;
+    QByteArray otherPath = {};
 };
 // Return an errno to fail; After runs only if the real call was made.
 using Hook = std::function<int(const Call &, Phase)>;
@@ -93,5 +97,6 @@ int renameNoReplace(int oldFd, const QByteArray &oldName, int newFd, const QByte
 int linkAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &newName, int flags);
 int unlinkAt(int fd, const QByteArray &name, int flags = 0);
 int makeDirectoryAt(int fd, const QByteArray &name, mode_t mode);
+int filesystem(int fd, struct statfs *facts);
 
 } // namespace Fio::Sys

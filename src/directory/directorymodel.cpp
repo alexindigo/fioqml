@@ -28,12 +28,13 @@ bool DirectoryModel::showsFolder(const EntryFacts &folder) const {
     return m_loadedPath.valid() && m_folderFacts && sameFile(*m_folderFacts, folder);
 }
 
-void DirectoryModel::recheck(QSet<QByteArray> names, std::function<void()> done) {
+void DirectoryModel::recheck(QSet<QByteArray> names, std::function<void()> done,
+                             QSet<quintptr> allowedHolds) {
     if (!m_loadedPath.valid() || names.isEmpty()) {
         done();
         return;
     }
-    m_rechecks.append({0, std::move(names), std::move(done)});
+    m_rechecks.append({0, std::move(names), std::move(done), std::move(allowedHolds)});
     dispatchRechecks();
 }
 
@@ -41,16 +42,69 @@ void DirectoryModel::dispatchRechecks() {
     if (m_scanRunning || !m_loadedPath.valid())
         return;
     QSet<QByteArray> names;
+    QSet<quintptr> allowed;
     for (auto &check : m_rechecks)
         if (!check.scan) {
             check.scan = m_scan + 1;
             names.unite(check.names);
+            allowed.unite(check.allowedHolds);
         }
-    if (!names.isEmpty())
+    if (!names.isEmpty()) {
+        m_readAllowedHolds = std::move(allowed);
         requestNamed(std::move(names));
+    }
+}
+
+QSet<QByteArray> DirectoryModel::heldNames(const QSet<quintptr> &allowed) const {
+    QSet<QByteArray> result;
+    for (auto it = m_holds.cbegin(); it != m_holds.cend(); ++it)
+        if (!allowed.contains(it.key()))
+            result.unite(it.value());
+    return result;
+}
+
+void DirectoryModel::holdNames(quintptr hold, const QSet<QByteArray> &names) {
+    m_holds.insert(hold, names);
+    ++m_rename;
+    // A read may have reached the source but not its projection yet.
+    if (m_sourcePath == m_loadedPath) {
+        const auto loaded = renamedLoadedEntries();
+        m_entries.removeIf([&](const auto &entry) { return names.contains(entry.data()->name); });
+        for (const auto &entry : loaded)
+            if (names.contains(entry.data()->name))
+                m_entries.append(entry);
+    }
+    m_repeatHeldScan |= m_scanRunning;
+    requestProjection();
+}
+
+void DirectoryModel::releaseNames(quintptr hold, bool refresh) {
+    if (!m_holds.remove(hold))
+        return;
+    ++m_rename;
+    if (!refresh)
+        return;
+    if (m_holds.isEmpty() && std::exchange(m_repeatHeldScan, false))
+        refreshLoaded();
+    requestProjection();
+}
+
+void DirectoryModel::preserveHeldEntries(ScanResult &result) {
+    if (result.folder != m_loadedPath)
+        return;
+    const auto held = heldNames(m_readAllowedHolds);
+    if (held.isEmpty())
+        return;
+    m_repeatHeldScan = true;
+    result.entries.removeIf([&](const auto &entry) { return held.contains(entry.data()->name); });
+    for (const auto &entry : std::as_const(m_entries))
+        if (held.contains(entry.data()->name))
+            result.entries.append(entry);
 }
 
 void DirectoryModel::completeRechecks(bool all) {
+    if (!all && !m_renames.isEmpty())
+        return;
     QList<std::function<void()>> callbacks;
     for (auto it = m_rechecks.begin(); it != m_rechecks.end();)
         if (all || (it->scan && it->scan <= m_scan)) {
@@ -192,7 +246,13 @@ void DirectoryModel::dispatchChanges() {
     if (!m_gatherReady || m_scanRunning || !m_watch || !m_loadedPath.valid())
         return;
     m_gatherReady = false;
-    const auto change = std::exchange(m_changes, {});
+    auto change = std::exchange(m_changes, {});
+    const auto held = heldNames();
+    const auto blocked = change.names & held;
+    if (!blocked.isEmpty()) {
+        change.names.subtract(blocked);
+        m_repeatHeldScan = true;
+    }
     if (change.everything || change.itself)
         refreshLoaded();
     else if (!change.names.isEmpty())
@@ -418,15 +478,20 @@ void DirectoryModel::applyPendingPath() {
 
 void DirectoryModel::restoreLoadedEntries() {
     m_sourcePath = m_loadedPath;
-    m_entries = m_loadedEntries;
+    m_entries = renamedLoadedEntries();
     m_sourceWatches = m_loadedWatches;
     m_sourceFolderFacts = m_folderFacts;
     m_sourcePhysicalFolder = m_physicalFolder;
     m_sourceMounts = m_loadedMounts;
-    for (const auto &[oldEntry, newEntry] : std::as_const(m_renames))
-        for (auto &entry : m_entries)
+}
+
+QList<Entry> DirectoryModel::renamedLoadedEntries() const {
+    auto entries = m_loadedEntries;
+    for (const auto &[oldEntry, newEntry] : m_renames)
+        for (auto &entry : entries)
             if (entry.data()->name == oldEntry.data()->name)
                 entry = newEntry;
+    return entries;
 }
 
 void DirectoryModel::changePath(const QVariant &value, const Location &requested, bool empty) {
@@ -441,6 +506,7 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     m_deferred.clear();
     m_deferredScans.clear();
     m_readNames.clear();
+    m_readAllowedHolds.clear();
     m_refreshing = false;
     m_error.clear();
     restoreLoadedEntries();
@@ -473,6 +539,7 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
 
 void DirectoryModel::clearListing() {
     const auto visit = m_visit;
+    ++m_listing;
     beginResetModel();
     m_entries.clear();
     m_loadedEntries.clear();
@@ -481,6 +548,13 @@ void DirectoryModel::clearListing() {
     m_indexDirty = false;
     m_mimeTypes.clear();
     m_renames.clear();
+    m_deferred.clear();
+    m_deferredScans.clear();
+    m_readNames.clear();
+    m_readAllowedHolds.clear();
+    m_publishScan = false;
+    m_holds.clear();
+    m_repeatHeldScan = false;
     m_loadedPath = {};
     m_loadedRequest = {};
     m_sourcePath = {};
@@ -529,14 +603,16 @@ void DirectoryModel::refreshLoaded() {
 void DirectoryModel::requestScan(const Location &path, bool refresh) {
     stopPolling();
     const auto visit = m_visit;
+    const auto listing = m_listing;
     const auto scan = ++m_scan;
     m_scanRunning = true;
     m_refreshing = refresh;
     m_deferred.clear();
     m_deferredScans.clear();
     m_readNames.clear();
-    m_services->whenMountsReady(this, [this, visit, scan, path, refresh](auto result) {
-        if (visit != m_visit || scan != m_scan)
+    m_readAllowedHolds.clear();
+    m_services->whenMountsReady(this, [this, visit, listing, scan, path, refresh](auto result) {
+        if (!currentListing(visit, listing) || scan != m_scan)
             return;
         if (!result.error.isEmpty()) {
             scanFailed(path, refresh, {result.error, path, {}});
@@ -550,6 +626,7 @@ void DirectoryModel::submitScan(quint64 visit, quint64 scan, Location path, bool
     const auto mounts = m_services->mounts->snapshot();
     const auto route = readRoute(*mounts, path);
     const auto rename = m_rename;
+    const auto listing = m_listing;
     const auto scanFolder = m_services->scan;
     ScanOptions options;
     options.names = m_readNames;
@@ -566,19 +643,19 @@ void DirectoryModel::submitScan(quint64 visit, quint64 scan, Location path, bool
             result.mounts = mounts;
             return ReadPool::Result{QVariant::fromValue(std::move(result)), {}};
         },
-        [this, visit, scan, rename, path, refresh](auto result) {
-            if (visit != m_visit || scan != m_scan)
+        [this, visit, listing, scan, rename, path, refresh](auto result) {
+            if (!currentListing(visit, listing) || scan != m_scan)
                 return;
             auto scanned = result.value.template value<ScanResult>();
             if (!result.error.isEmpty())
                 scanned.error = {result.error, path, {}};
-            scanFinished(visit, scan, rename, path, refresh, std::move(scanned));
+            scanFinished(visit, listing, scan, rename, path, refresh, std::move(scanned));
         });
 }
 
-void DirectoryModel::scanFinished(quint64 visit, quint64 scan, quint64 rename, Location path,
-                                  bool refresh, ScanResult result) {
-    if (visit != m_visit || scan != m_scan)
+void DirectoryModel::scanFinished(quint64 visit, quint64 listing, quint64 scan, quint64 rename,
+                                  Location path, bool refresh, ScanResult result) {
+    if (!currentListing(visit, listing) || scan != m_scan)
         return;
     if (rename != m_rename) {
         if (m_readNames.isEmpty())
@@ -597,6 +674,7 @@ void DirectoryModel::scanFinished(quint64 visit, quint64 scan, quint64 rename, L
     }
     if (!m_readNames.isEmpty())
         result = mergeNamed(std::move(result));
+    preserveHeldEntries(result);
     m_entries = result.folder == m_sourcePath ? preservePendingFacts(result.entries, m_entries)
                                               : std::move(result.entries);
     m_sourcePath = result.folder;
@@ -690,6 +768,7 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
 
 void DirectoryModel::finishScan() {
     m_scanRunning = false;
+    m_readAllowedHolds.clear();
     completeRechecks();
     dispatchRechecks();
     if (std::exchange(m_refreshAgain, false))
@@ -704,7 +783,8 @@ QList<DeferredScan> DirectoryModel::currentDeferred(quint64 scan,
     for (const auto &group : groups) {
         DeferredScan current{group.key, {}};
         for (const auto &entry : group.entries)
-            if (m_deferredScans.value(entry.entry.data()->name) == scan)
+            if (m_deferredScans.value(entry.entry.data()->name) == scan &&
+                !heldNames().contains(entry.entry.data()->name))
                 current.entries.append(entry);
         if (!current.entries.isEmpty())
             result.append(std::move(current));
@@ -712,8 +792,10 @@ QList<DeferredScan> DirectoryModel::currentDeferred(quint64 scan,
     return result;
 }
 
-void DirectoryModel::submitDeferred(quint64 visit, quint64 scan,
+void DirectoryModel::submitDeferred(quint64 visit, quint64 listing, quint64 scan,
                                     const QList<DeferredScan> &groups) {
+    if (!currentListing(visit, listing))
+        return;
     const auto mounts = m_services->mounts->snapshot();
     const auto scanDeferred = m_services->deferred;
     for (const auto &group : groups) {
@@ -726,8 +808,8 @@ void DirectoryModel::submitDeferred(quint64 visit, quint64 scan,
                 return ReadPool::Result{QVariant::fromValue(scanDeferred(group, *mounts, progress)),
                                         {}};
             },
-            [this, visit, scan, group](auto result) {
-                if (visit != m_visit)
+            [this, visit, listing, scan, group](auto result) {
+                if (!currentListing(visit, listing))
                     return;
                 const auto current = currentDeferred(scan, {group});
                 if (current.isEmpty())
@@ -735,7 +817,7 @@ void DirectoryModel::submitDeferred(quint64 visit, quint64 scan,
                 auto scanned = result.value.template value<ScanResult>();
                 if (!result.error.isEmpty())
                     scanned = deferredTimedOut(current.first());
-                deferredFinished(visit, scan, current.first(), std::move(scanned));
+                deferredFinished(visit, listing, scan, current.first(), std::move(scanned));
             });
     }
 }
@@ -758,9 +840,9 @@ ScanResult DirectoryModel::deferredTimedOut(const DeferredScan &group) const {
     return result;
 }
 
-void DirectoryModel::deferredFinished(quint64 visit, quint64 scan, const DeferredScan &group,
-                                      ScanResult result) {
-    if (visit != m_visit)
+void DirectoryModel::deferredFinished(quint64 visit, quint64 listing, quint64 scan,
+                                      const DeferredScan &group, ScanResult result) {
+    if (!currentListing(visit, listing))
         return;
     QSet<QByteArray> names;
     for (const auto &entry : group.entries)
@@ -773,8 +855,8 @@ void DirectoryModel::deferredFinished(quint64 visit, quint64 scan, const Deferre
             names.contains(entry.data()->name) && update != updates.cend())
             entry = *update;
     requestProjection();
-    if (visit == m_visit)
-        submitDeferred(visit, scan, currentDeferred(scan, result.deferred));
+    if (currentListing(visit, listing))
+        submitDeferred(visit, listing, scan, currentDeferred(scan, result.deferred));
 }
 
 void DirectoryModel::requestProjection() {
@@ -792,7 +874,9 @@ void DirectoryModel::requestProjection() {
         input.renames = m_renames;
     }
     input.context.visit = m_visit;
+    input.context.listing = m_listing;
     input.context.scan = m_scan;
+    input.context.rename = m_rename;
     input.context.completesScan = std::exchange(m_publishScan, false);
     input.context.refresh = m_scanIsRefresh;
     input.context.canWrite = m_sourceCanWrite;
@@ -812,7 +896,11 @@ void DirectoryModel::requestProjection() {
 
 void DirectoryModel::projectionFinished(ProjectionOutput output) {
     // Keep the worker slot occupied while signals run application code.
-    if (output.context.visit == m_visit) {
+    const bool current = currentListing(output.context.visit, output.context.listing);
+    if (current && output.context.rename != m_rename) {
+        m_publishScan |= output.context.completesScan && output.context.scan == m_scan;
+        m_projectionDirty = true;
+    } else if (current) {
         m_applying = true;
         applyProjection(std::move(output));
         m_applying = false;
@@ -830,6 +918,7 @@ void DirectoryModel::projectionFinished(ProjectionOutput output) {
 void DirectoryModel::applyProjection(ProjectionOutput output) {
     const auto context = std::move(output.context);
     const auto visit = context.visit;
+    const auto listing = context.listing;
     const auto scan = context.scan;
     const bool reset = m_loadedPath != context.folder;
     if (reset)
@@ -847,14 +936,15 @@ void DirectoryModel::applyProjection(ProjectionOutput output) {
                              int(output.projection.excludedCount));
         endResetModel();
         completeRechecks(true);
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return;
     } else {
         for (const auto &rename : output.renamedRows)
             m_rows[rename.row] = rename.entry;
         m_indexDirty = true;
         m_mimeTypes = std::move(output.mimeTypes);
-        if (!(output.bulk ? applyBulkSteps(output, visit) : applySmallSteps(output, visit)))
+        if (!(output.bulk ? applyBulkSteps(output, visit, listing)
+                          : applySmallSteps(output, visit, listing)))
             return;
         m_rows = std::move(output.projection.entries);
         m_index = std::move(output.index);
@@ -863,7 +953,7 @@ void DirectoryModel::applyProjection(ProjectionOutput output) {
                              int(output.projection.excludedCount));
         for (const auto &update : output.changes.updates) {
             emit dataChanged(index(int(update.row)), index(int(update.row)));
-            if (visit != m_visit)
+            if (!currentListing(visit, listing))
                 return;
         }
         for (const auto &[oldEntry, newEntry] : context.renames) {
@@ -871,28 +961,34 @@ void DirectoryModel::applyProjection(ProjectionOutput output) {
             const auto row = m_index.value(newEntry.data()->name, -1);
             if (row >= 0)
                 emit dataChanged(index(row), index(row));
-            if (visit != m_visit)
+            if (!currentListing(visit, listing))
                 return;
         }
     }
     emit countsChanged();
-    if (visit != m_visit)
+    if (!currentListing(visit, listing))
         return;
     emit stateChanged();
-    if (visit != m_visit)
+    if (!currentListing(visit, listing))
         return;
     for (const auto &[oldEntry, newEntry] : context.renames) {
+        if (!currentListing(visit, listing))
+            return;
         // Forget only the rename whose announcement is about to run.
         m_renames.removeFirst();
         emit entryRenamed(oldEntry, newEntry);
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return;
     }
+    if (!m_scanRunning)
+        completeRechecks();
+    if (!currentListing(visit, listing))
+        return;
     if (context.completesScan) {
         if (context.refresh)
             emit refreshed();
-        if (visit == m_visit && scan == m_scan) {
-            submitDeferred(visit, scan, context.deferred);
+        if (currentListing(visit, listing) && scan == m_scan) {
+            submitDeferred(visit, listing, scan, context.deferred);
             finishScan();
         }
     }
@@ -916,13 +1012,18 @@ void DirectoryModel::adoptProjectionState(const ProjectionContext &context, int 
     m_refreshError.clear();
 }
 
-bool DirectoryModel::applySmallSteps(const ProjectionOutput &output, quint64 visit) {
+bool DirectoryModel::currentListing(quint64 visit, quint64 listing) const {
+    return visit == m_visit && listing == m_listing;
+}
+
+bool DirectoryModel::applySmallSteps(const ProjectionOutput &output, quint64 visit,
+                                     quint64 listing) {
     for (const auto &range : output.changes.removals) {
         removeRange(int(range.first), int(range.last), [&] {
             m_rows.remove(range.first, range.last - range.first + 1);
             m_indexDirty = true;
         });
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return false;
     }
     for (const auto &move : output.moves) {
@@ -930,7 +1031,7 @@ bool DirectoryModel::applySmallSteps(const ProjectionOutput &output, quint64 vis
         m_rows.move(move.from, move.from < move.before ? move.before - 1 : move.before);
         m_indexDirty = true;
         endMoveRows();
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return false;
     }
     for (const auto &insertion : output.changes.insertions) {
@@ -939,22 +1040,22 @@ bool DirectoryModel::applySmallSteps(const ProjectionOutput &output, quint64 vis
                 m_rows.insert(insertion.row + i, insertion.entries[i]);
             m_indexDirty = true;
         });
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return false;
     }
     return true;
 }
 
-bool DirectoryModel::applyBulkSteps(const ProjectionOutput &output, quint64 visit) {
-    applyLayout(output.retainedLayout);
-    if (visit != m_visit)
+bool DirectoryModel::applyBulkSteps(const ProjectionOutput &output, quint64 visit,
+                                    quint64 listing) {
+    if (!applyLayout(output.retainedLayout, visit, listing))
         return false;
     if (count() > output.retainedCount) {
         removeRange(output.retainedCount, count() - 1, [&] {
             m_rows.resize(output.retainedCount);
             m_indexDirty = true;
         });
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return false;
     }
     if (!output.appended.isEmpty()) {
@@ -962,17 +1063,20 @@ bool DirectoryModel::applyBulkSteps(const ProjectionOutput &output, quint64 visi
             m_rows.append(output.appended);
             m_indexDirty = true;
         });
-        if (visit != m_visit)
+        if (!currentListing(visit, listing))
             return false;
     }
-    applyLayout(output.finalLayout);
-    return visit == m_visit;
+    return applyLayout(output.finalLayout, visit, listing);
 }
 
-void DirectoryModel::applyLayout(const ListingLayout &layout) {
+bool DirectoryModel::applyLayout(const ListingLayout &layout, quint64 visit, quint64 listing) {
     if (!layout.needed)
-        return;
+        return currentListing(visit, listing);
     emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+    if (!currentListing(visit, listing)) {
+        emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+        return false;
+    }
     const auto oldIndexes = persistentIndexList();
     m_rows = layout.rows;
     m_indexDirty = true;
@@ -981,6 +1085,7 @@ void DirectoryModel::applyLayout(const ListingLayout &layout) {
         newIndexes.append(index(layout.destinations[old.row()]));
     changePersistentIndexList(oldIndexes, newIndexes);
     emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+    return currentListing(visit, listing);
 }
 
 void DirectoryModel::rebuildIndex() const {
@@ -994,11 +1099,12 @@ void DirectoryModel::applyEntryRenamed(const Entry &oldEntry, const Entry &newEn
     if (!oldEntry.data() || !newEntry.data() || oldEntry.location().parent() != m_loadedPath ||
         newEntry.location().parent() != m_loadedPath)
         return;
-    for (auto &entry : m_entries)
-        if (entry.data()->name == oldEntry.data()->name) {
-            entry = newEntry;
-            break;
-        }
+    if (m_sourcePath == m_loadedPath)
+        for (auto &entry : m_entries)
+            if (entry.data()->name == oldEntry.data()->name) {
+                entry = newEntry;
+                break;
+            }
     // The scan may already have observed the rename. Announcing the operation
     // belongs to its projection, not to whether the old name was still present.
     m_renames.append({oldEntry, newEntry});

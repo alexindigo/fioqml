@@ -426,6 +426,32 @@ private slots:
         }
     }
 #ifdef FIO_MOUNT_TESTS
+    void nfsRevisionAllowsNextSave_data() {
+        QTest::addColumn<bool>("absent");
+        QTest::newRow("new") << false;
+        QTest::newRow("must-be-absent") << true;
+    }
+    void nfsRevisionAllowsNextSave() {
+        QFETCH(bool, absent);
+        const auto root = qgetenv("FIO_TEST_NFS_ROOT");
+        QTemporaryDir folder(QFile::decodeName(root) + "/writing-XXXXXX");
+        QVERIFY(folder.isValid());
+        const auto server =
+            qEnvironmentVariable("FIO_TEST_NFS_EXPORT") + "/" + QFileInfo(folder.path()).fileName();
+        const auto path = QVariant::fromValue(Location(folder.path()).child("target"));
+        QVariantMap options;
+        if (absent)
+            options.insert("ifRevision", QVariant::fromValue(Revision::absent()));
+        for (const auto &bytes : {QByteArray("first"), QByteArray("second"), QByteArray("third")}) {
+            const auto result = writeAtomic(writeRequest(path, bytes, options), startedChange());
+            QCOMPARE(result.value("code").toString(), "");
+            QCOMPARE(result.value("status").toString(), "done");
+            QCOMPARE(get(QFile::encodeName(server) + "/target"), bytes);
+            QCOMPARE(QDir(server).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                     QStringList{"target"});
+            options.insert("ifRevision", result.value("revision"));
+        }
+    }
     void fatNewAndExisting() {
         const auto root = qgetenv("FIO_TEST_FAT_ROOT");
         QVERIFY(!root.isEmpty());
@@ -917,15 +943,15 @@ private slots:
         Descriptor item(Sys::openAt(old.folder.get(), old.name, O_PATH | O_NOFOLLOW | O_CLOEXEC));
         const auto own = openedIdentity(item.get());
         QVERIFY(own);
-        QCOMPARE(reconcile(old, next, *own), Reconciled::Old);
+        QCOMPARE(reconcile(old, next, *own, 0), Reconciled::Old);
         QCOMPARE(::linkat(old.folder.get(), old.name.constData(), next.folder.get(),
                           next.name.constData(), 0),
                  0);
-        QCOMPARE(reconcile(old, next, *own), Reconciled::Both);
+        QCOMPARE(reconcile(old, next, *own, 0), Reconciled::Both);
         QCOMPARE(::unlinkat(old.folder.get(), old.name.constData(), 0), 0);
-        QCOMPARE(reconcile(old, next, *own), Reconciled::New);
+        QCOMPARE(reconcile(old, next, *own, 0), Reconciled::New);
         QCOMPARE(::unlinkat(next.folder.get(), next.name.constData(), 0), 0);
-        QCOMPARE(reconcile(old, next, *own), Reconciled::Neither);
+        QCOMPARE(reconcile(old, next, *own, 0), Reconciled::Neither);
         bool forced = false;
         Sys::ScopedHook hook([&](const auto &call, auto phase) {
             if (call.kind == Sys::CallKind::StatAt && phase == Sys::Phase::Before) {
@@ -934,7 +960,7 @@ private slots:
             }
             return 0;
         });
-        QCOMPARE(reconcile(old, next, *own), Reconciled::Unknown);
+        QCOMPARE(reconcile(old, next, *own, 0), Reconciled::Unknown);
         QVERIFY(forced);
     }
     void fallbackPinsItemAndKeepsExistingHardLink() {

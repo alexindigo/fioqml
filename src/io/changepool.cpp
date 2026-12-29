@@ -62,10 +62,15 @@ ChangePool::~ChangePool() {
         std::lock_guard lock(m_count->mutex);
         m_count->owner = nullptr;
     }
-    std::lock_guard lock(m_state->mutex);
-    m_state->owner = nullptr;
-    m_state->stopped = true;
-    m_state->queued.clear();
+    std::deque<std::shared_ptr<Job>> queued;
+    {
+        std::lock_guard lock(m_state->mutex);
+        m_state->owner = nullptr;
+        m_state->stopped = true;
+        queued.swap(m_state->queued);
+    }
+    for (const auto &job : queued)
+        job->task->finishNotStarted("cancelled");
 }
 void ChangePool::ended(const std::shared_ptr<Count> &count) {
     --count->running;
@@ -82,9 +87,10 @@ void ChangePool::submit(QByteArray key, std::shared_ptr<Task> task, Work work, L
     ++m_count->running;
     task->onEnd([count = m_count] { ended(count); });
     QMetaObject::invokeMethod(this, &ChangePool::settled, Qt::QueuedConnection);
-    std::lock_guard lock(m_state->mutex);
+    std::unique_lock lock(m_state->mutex);
     if (int(m_state->working.size()) >= m_state->limits.total) {
-        task->finish(operationResult("failed", "busy", location));
+        lock.unlock();
+        task->finishNotStarted("failed", "busy", location);
         return;
     }
     auto job = std::make_shared<Job>();
@@ -166,17 +172,27 @@ void ChangePool::complete(const std::shared_ptr<Ending> &ending) {
         ending->finish();
 }
 void ChangePool::poll() {
-    std::lock_guard lock(m_state->mutex);
-    const auto now = m_state->clock();
-    for (const auto &job : m_state->working)
-        job->stalled = now - job->lastProgress >= 5000;
-    schedule(m_state);
-    if (int(m_state->working.size()) >= m_state->limits.total) {
-        for (const auto &job : m_state->queued)
-            job->task->finish(operationResult("failed", "busy", job->location));
-        m_state->queued.clear();
+    QList<std::shared_ptr<Task>> inactive;
+    std::deque<std::shared_ptr<Job>> rejected;
+    {
+        std::lock_guard lock(m_state->mutex);
+        const auto now = m_state->clock();
+        for (const auto &job : m_state->working) {
+            const bool stalled = now - job->lastProgress >= 5000;
+            if (stalled && !job->stalled)
+                inactive.append(job->task);
+            job->stalled = stalled;
+        }
+        schedule(m_state);
+        if (int(m_state->working.size()) >= m_state->limits.total) {
+            rejected.swap(m_state->queued);
+        }
+        notify(m_state);
     }
-    notify(m_state);
+    for (const auto &job : rejected)
+        job->task->finishNotStarted("failed", "busy", job->location);
+    for (const auto &task : inactive)
+        task->inactive();
 }
 int ChangePool::threads() const {
     std::lock_guard lock(m_state->mutex);

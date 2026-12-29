@@ -105,7 +105,7 @@ until they arrive; later refreshes retain known facts while waiting.
 | 4 | `settingsChanged()` | A filter or sort setting changed |
 | 5 | `watchChanged()` | `watch` changed |
 | 6 | `refreshed()` | A successful refresh has been applied |
-| 7 | `entryRenamed(oldEntry, newEntry)` | Internal rename applied; no public rename operation exists yet |
+| 7 | `entryRenamed(oldEntry, newEntry)` | Library rename applied, after rows change and before `finished`, even when filtered out |
 
 Navigating keeps the old rows until the new folder opens. A failed navigation
 keeps the old folder watched; setting `path` back restores `Ready` immediately.
@@ -149,6 +149,7 @@ DirectoryModel {
 | 8 | `writeAtomic(path, data, options, owner)` | Save UTF-8 text or an ArrayBuffer; `revision`, `durable` |
 | 9 | `makePath(path, owner)` | Create missing parent folders; `real` |
 | 10 | `makeFolder(parent, name, owner)` | Create exactly one folder without replacing; fresh `entry` and per-item result |
+| 11 | `rename(entry, newName, owner)` | Rename in the same folder without replacing; `entry` and per-item result |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
@@ -235,6 +236,27 @@ Changes run four at once and queue in order per requested parent path.
 A change without progress for five seconds frees an active slot but keeps
 running. At sixteen worker threads, new changes report `busy`.
 No worker or timer runs while idle, and exit never waits for a stuck worker.
+
+`rename` checks the entry's own identity, not a symbolic link's target.
+Identical names are a no-op. It tries the kernel's never-replace call first.
+Without it, files use a hard link to the pinned inode and are then held open by
+the new name only, so NFS leaves no `.nfs` name; folders reserve an empty
+destination and use trailing slashes to reject a source that becomes a file.
+Folder reservations are pinned and checked before failed-rename cleanup.
+Another program's empty replacement folder can be replaced or removed in that
+instant. A case-only spelling change uses a temporary name and tries to restore
+the original spelling on failure; leftover names are reported, never discarded.
+Without both never-replace rename and hard links, a file rename is `unsupported`;
+there is no copy-and-delete fallback. A pre-existing second hard link stays put.
+The item's `places` lists its known location first, then leftovers; an uncertain
+result lists the candidate names. Fresh result facts come from the pinned item,
+or retain the original entry's facts if that read fails.
+
+Models of the same opened folder, including aliases and `watch: false`, update
+before completion. They hold the two names while the rename is active, so an
+early watcher event cannot turn the rename into a removal and insertion.
+After five seconds without progress the hold ends, not the operation; a later
+completion still announces the rename and retains the old row if still present.
 
 ## FileOperation
 
