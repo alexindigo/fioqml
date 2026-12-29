@@ -13,6 +13,7 @@
 namespace Fio {
 
 class DirectoryServices;
+struct ReadRequest;
 
 class Files : public QObject {
     Q_OBJECT
@@ -30,12 +31,18 @@ public:
     Q_INVOKABLE bool matches(const QString &name, const QVariantList &typeFilter) const;
     Q_INVOKABLE Fio::FileOperation *stat(const QVariant &items, QObject *owner = nullptr);
     Q_INVOKABLE Fio::FileOperation *resolve(const QVariant &path, QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *read(const QVariant &item, const QVariant &offset,
+                                         const QVariant &maxBytes, QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *readText(const QVariant &item, const QVariant &maxBytes,
+                                             QObject *owner = nullptr);
 signals:
     void runningChanged();
     void finished(Fio::FileOperation *operation, const QVariantMap &result);
 
 private:
     FileOperation *query(QList<Location> paths, bool resolve, QObject *owner);
+    FileOperation *contents(ReadRequest request, QObject *owner);
+    FileOperation *view(const std::shared_ptr<Task> &task, QObject *owner);
     void completed(FileOperation *view, const QVariantMap &result);
     void ownerGone(FileOperation *view);
     DirectoryServices *m_services;

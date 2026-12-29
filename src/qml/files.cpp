@@ -4,6 +4,7 @@
 #include "core/operationresult.h"
 #include "directory/directoryservices.h"
 #include "io/query.h"
+#include "io/reading.h"
 #include <QQmlEngine>
 
 namespace Fio {
@@ -40,6 +41,28 @@ FileOperation *Files::resolve(const QVariant &path, QObject *owner) {
 
 FileOperation *Files::query(QList<Location> paths, bool resolve, QObject *owner) {
     auto task = std::make_shared<Task>();
+    auto operation = view(task, owner);
+    new Query(m_services, task, std::move(paths), resolve);
+    return operation;
+}
+
+FileOperation *Files::read(const QVariant &item, const QVariant &offset, const QVariant &maxBytes,
+                           QObject *owner) {
+    return contents(readRequest(item, offset, maxBytes, false), owner);
+}
+
+FileOperation *Files::readText(const QVariant &item, const QVariant &maxBytes, QObject *owner) {
+    return contents(readRequest(item, 0, maxBytes, true), owner);
+}
+
+FileOperation *Files::contents(ReadRequest request, QObject *owner) {
+    auto task = std::make_shared<Task>();
+    auto operation = view(task, owner);
+    new Contents(m_services, task, std::move(request));
+    return operation;
+}
+
+FileOperation *Files::view(const std::shared_ptr<Task> &task, QObject *owner) {
     auto view = new FileOperation(task);
     if (auto engine = qmlEngine(this)) {
         QJSEngine::setObjectOwnership(view, QJSEngine::JavaScriptOwnership);
@@ -56,7 +79,6 @@ FileOperation *Files::query(QList<Location> paths, bool resolve, QObject *owner)
             if (guard)
                 guard->ownerGone(view);
         });
-    new Query(m_services, task, std::move(paths), resolve);
     return view;
 }
 

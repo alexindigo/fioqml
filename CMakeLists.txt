@@ -31,7 +31,8 @@ target_sources(fioqml PRIVATE
     src/io/keyedqueue.h src/io/readpool.h src/io/readpool.cpp)
 target_sources(fioqml PRIVATE
     src/core/place.h src/core/place.cpp src/core/operationresult.h src/core/operationresult.cpp
-    src/io/task.h src/io/task.cpp src/io/facts.h src/io/facts.cpp src/io/query.h src/io/query.cpp)
+    src/io/task.h src/io/task.cpp src/io/facts.h src/io/facts.cpp src/io/query.h src/io/query.cpp
+    src/io/reading.h src/io/reading.cpp)
 target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
     src/core/kio_readlink.h src/core/kio_readlink.cpp
     src/directory/kio_names.h src/directory/kio_names.cpp

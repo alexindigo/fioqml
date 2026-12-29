@@ -304,12 +304,18 @@ private slots:
 
     void factsDoNotBlockContainingFolder_data() {
         QTest::addColumn<bool>("link");
-        QTest::newRow("mount-point") << false;
-        QTest::newRow("link-into-mount") << true;
+        QTest::addColumn<QString>("method");
+        QTest::newRow("mount-point") << false << QString("stat");
+        QTest::newRow("link-into-mount") << true << QString("stat");
+        QTest::newRow("read-mount") << false << QString("read");
+        QTest::newRow("text-mount") << false << QString("text");
+        QTest::newRow("read-link") << true << QString("read");
+        QTest::newRow("text-link") << true << QString("text");
     }
 
     void factsDoNotBlockContainingFolder() {
         QFETCH(bool, link);
+        QFETCH(QString, method);
         HangMount mount;
         QVERIFY(mount.start());
         QTemporaryDir local(testRoot() + "/local-XXXXXX");
@@ -325,7 +331,9 @@ private slots:
         QTRY_VERIFY(services.mounts->loaded());
         Files files(&services, nullptr);
         QVERIFY(mount.command("hang " + key));
-        std::unique_ptr<FileOperation> blocked(files.stat(target));
+        std::unique_ptr<FileOperation> blocked(method == "stat"   ? files.stat(target)
+                                               : method == "read" ? files.read(target, 0, 100)
+                                                                  : files.readText(target, 100));
         QTRY_VERIFY(mount.seen("blocked " + key));
         UnwatchedModel model(&services, nullptr);
         for (int phase = 0; phase < 2; ++phase) {

@@ -1,6 +1,6 @@
 # fioqml
 
-A Linux QML module for live directory listings, path watching and file facts.
+A Linux QML module for live directory listings, path watching, file facts and reads.
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
 Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
 The example and consumer tests also need Quick and Quick Controls 2.
@@ -143,6 +143,8 @@ DirectoryModel {
 | 3 | `matches(name, typeFilter)` | Whether the name matches any rule; empty rules accept all |
 | 4 | `stat(items, owner)` | Fresh facts for one item or a list, in input order, duplicates kept |
 | 5 | `resolve(path, owner)` | Real location, existence, parent existence and nearest existing parent |
+| 6 | `read(item, offset, maxBytes, owner)` | Byte piece as an ArrayBuffer, `atEnd` and `revision` |
+| 7 | `readText(item, maxBytes, owner)` | Strict UTF-8 prefix, `truncated` and `revision` |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
@@ -180,9 +182,24 @@ For a missing last name, `real` is the real parent plus that name.
 An earlier missing component, `missing/../x` or `file/../x` fails rather than
 cleaning up the path text.
 
+Reads open regular files only, including through links; pipes cannot block a
+preview. `offset` is an integer from 0 through 2^53; `maxBytes` is an integer
+from 1 through 64 MiB. Memory is bounded by that limit and the file's remaining
+size, not its total size. Files that say size 0, as in `/proc`, are read in growing
+steps up to that limit. Progress after each 1 MiB keeps working reads alive.
+Each result describes the opened file's device, inode, size and change and
+modification times in an opaque revision. Compare revisions between pieces
+to detect replacement. If it changes during a read, the library retries once
+and then reports `changed`.
+
+Text rejects malformed UTF-8 and NUL with `not-text`. Only an unfinished final
+character at a truncation boundary is dropped. A UTF-8 BOM is preserved.
+Destroying the optional owner drops a read without delivery; cancellation is
+checked between pieces. Reads never change `Files.running`.
+
 ## FileOperation
 
-`stat` and `resolve` return a `FileOperation`.
+`stat`, `resolve`, `read` and `readText` return a `FileOperation`.
 
 | # | Property / function | Meaning |
 |---|---|---|
@@ -261,7 +278,7 @@ All builds and tests run in the assigned VM, not the development host.
 The `consumer` test uses the example's actual list over 20,000 changing files.
 The `install` test builds a separate QML app, hides the build-tree module,
 then checks installed imports, ELF dependencies and the live process's libraries.
-File contents, file changes, thumbnails and drive management are not included.
+File changes, thumbnails and drive management are not included.
 
 ## License
 
