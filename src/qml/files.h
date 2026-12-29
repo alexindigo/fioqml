@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+
+#include "core/location.h"
+#include <QObject>
+#include <QtQml/qqmlregistration.h>
+
+namespace Fio {
+
+class Files : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+public:
+    using QObject::QObject;
+    Q_INVOKABLE Fio::Location location(const QVariant &value) const;
+};
+
+} // namespace Fio

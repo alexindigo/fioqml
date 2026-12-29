@@ -8,3 +8,5 @@ function(fio_test name)
 endfunction()
 
 fio_test(module)
+fio_test(location)
+target_compile_definitions(test_location PRIVATE FIO_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src")
