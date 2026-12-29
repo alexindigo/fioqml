@@ -41,6 +41,12 @@ target_sources(fioqml PRIVATE
     src/io/changepool.h src/io/changepool.cpp src/io/writing.h src/io/writing.cpp
     src/core/reconcile.h src/core/reconcile.cpp
     src/operations/renamenoreplace.h src/operations/renamenoreplace.cpp)
+target_sources(fioqml PRIVATE
+    src/operations/entrybatch.h src/operations/entrybatch.cpp
+    src/operations/kio_trash.h src/operations/kio_trash.cpp
+    src/operations/trashfolders.h src/operations/trashfolders.cpp
+    src/operations/trashrecord.h src/operations/trashrecord.cpp
+    src/operations/trash.h src/operations/trash.cpp)
 target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
     src/core/kio_readlink.h src/core/kio_readlink.cpp
     src/directory/kio_names.h src/directory/kio_names.cpp

@@ -9,6 +9,7 @@ QVariantMap operationResult(const QString &status, const QByteArray &code = {},
                             const Location &location = {}, QVariantMap fields = {});
 QVariantMap itemFailure(const Location &location, const QByteArray &code);
 QVariantMap factsResult(const QVariantList &items);
+QVariantMap unstartedItemResult(const Location &path, const QByteArray &code = {});
 QVariantMap unstartedItemsResult(const QList<Location> &paths, const QString &status,
                                  const QByteArray &code);
 QByteArray fileErrorCode(int error);

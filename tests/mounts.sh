@@ -24,16 +24,55 @@ check_owner() {
 }
 
 check_loop() {
-    local loop=$1
+    local loop=$1 image=$2
     [[ $(losetup --noheadings -O BACK-FILE "$loop") == "$image" ]] ||
         fail "Loop device is not this fixture"
 }
 
-check_mount() {
-    local loop
-    loop=$(findmnt -rn -M "$fat" -o SOURCE)
-    [[ $(findmnt -rn -M "$fat" -o FSTYPE) == vfat ]] || fail "Not the FAT fixture"
-    check_loop "$loop"
+check_image_mount() {
+    local path=$1 type=$2 loop
+    loop=$(findmnt -rn -M "$path" -o SOURCE)
+    [[ $(findmnt -rn -M "$path" -o FSTYPE) == "$type" ]] || fail "Not the $type fixture"
+    check_loop "$loop" "$path.img"
+}
+
+image_up() {
+    local path=$1 type=$2 size=$3 options=$4
+    [[ ! -L $path && ! -L $path.img ]] || fail "Linked fixture"
+    mkdir -p -- "$path"
+    if mountpoint -q -- "$path"; then
+        check_image_mount "$path" "$type"
+        return
+    fi
+    [[ -z $(find "$path" -mindepth 1 -print -quit) ]] || fail "Nonempty mount point"
+    [[ ! -e $path.img || -f $path.img ]] || fail "Not a fixture image"
+    truncate -s "$size" -- "$path.img"
+    case $type in
+    vfat) mkfs.vfat -F 16 "$path.img" ;;
+    ext4) mkfs.ext4 -F "$path.img" ;;
+    btrfs) mkfs.btrfs -f "$path.img" ;;
+    esac
+    mount -t "$type" -o "loop,nodev,nosuid,noexec$options" "$path.img" "$path"
+    check_image_mount "$path" "$type"
+    if [[ $type != vfat ]]; then
+        chown --reference="$workspace" -- "$path"
+    fi
+}
+
+bind_up() {
+    check_directory "$bind_source"
+    check_directory "$bind"
+    chown --reference="$workspace" -- "$bind_source"
+    if ! mountpoint -q -- "$bind"; then
+        [[ -z $(find "$bind" -mindepth 1 -print -quit) ]] || fail "Nonempty bind mount point"
+        mount --bind "$bind_source" "$bind"
+    fi
+    check_bind
+}
+
+check_bind() {
+    [[ $(stat -c '%d:%i' "$bind") == "$(stat -c '%d:%i' "$bind_source")" ]] ||
+        fail "Not the bind fixture"
 }
 
 mounts_up() {
@@ -44,22 +83,18 @@ mounts_up() {
         printf '%s\n' 'fioqml test mounts v1' >"$root/owner"
     fi
     check_owner
-    [[ ! -L $fat && ! -L $image ]] || fail "Linked fixture"
-    mkdir -p -- "$fat"
-    if mountpoint -q -- "$fat"; then
-        check_mount
-    else
-        [[ -z $(find "$fat" -mindepth 1 -print -quit) ]] || fail "Nonempty mount point"
-        [[ ! -e $image || -f $image ]] || fail "Not a fixture image"
-        truncate -s 32M -- "$image"
-        mkfs.vfat -F 16 "$image"
-        local uid gid
-        uid=$(stat -c %u "$workspace")
-        gid=$(stat -c %g "$workspace")
-        mount -t vfat -o "loop,uid=$uid,gid=$gid,fmask=0022,dmask=0022,nodev,nosuid,noexec" \
-            "$image" "$fat"
-        check_mount
+    local uid gid
+    uid=$(stat -c %u "$workspace")
+    gid=$(stat -c %g "$workspace")
+    image_up "$fat" vfat 32M ",uid=$uid,gid=$gid,fmask=0022,dmask=0022"
+    image_up "$fat_open" vfat 32M ",uid=$uid,gid=$gid,fmask=0000,dmask=0000"
+    image_up "$ext4" ext4 32M ""
+    image_up "$btrfs" btrfs 128M ""
+    if [[ ! -d $btrfs/nested ]]; then
+        btrfs subvolume create "$btrfs/nested"
+        chown --reference="$workspace" -- "$btrfs/nested"
     fi
+    bind_up
     nfs_up
     fuse_up
 }
@@ -90,7 +125,7 @@ nfs_up() {
     fi
     # Record intent first, so down also undoes a command that failed after effect.
     touch "$root/export-owned"
-    exportfs -i -o rw,sync,no_subtree_check,no_root_squash,insecure "127.0.0.1:$export"
+    exportfs -i -o rw,async,no_subtree_check,no_root_squash,insecure "127.0.0.1:$export"
     if ! mountpoint -q -- "$nfs"; then
         [[ -z $(find "$nfs" -mindepth 1 -print -quit) ]] || fail "Nonempty NFS mount point"
         mount -t nfs -o vers=4.2,proto=tcp,port=2049,acdirmin=60,acdirmax=60,nodev,nosuid,noexec \
@@ -180,6 +215,28 @@ extra_down() {
     done
 }
 
+image_down() {
+    local path=$1 type=$2 line loop
+    [[ ! -L $path && ! -L $path.img ]] || fail "Linked fixture"
+    if mountpoint -q -- "$path"; then
+        check_image_mount "$path" "$type"
+        umount -- "$path"
+    fi
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        loop=${line%%:*}
+        check_loop "$loop" "$path.img"
+        if findmnt -rn -S "$loop" >/dev/null; then
+            fail "Fixture loop is mounted elsewhere"
+        fi
+        losetup -d "$loop"
+    done < <(losetup -j "$path.img")
+    rm -f -- "$path.img"
+    if [[ -d $path ]]; then
+        rmdir -- "$path"
+    fi
+}
+
 mounts_down() {
     [[ ! -L $root ]] || fail "Linked fixture root"
     [[ -e $root ]] || return 0
@@ -189,25 +246,22 @@ mounts_down() {
     fi
     check_owner
     extra_down
-    [[ ! -L $fat && ! -L $image ]] || fail "Linked fixture"
-    if mountpoint -q -- "$fat"; then
-        check_mount
-        umount -- "$fat"
+    if mountpoint -q -- "$bind"; then
+        check_bind
+        umount -- "$bind"
     fi
-    local line loop
-    while IFS= read -r line; do
-        [[ -n $line ]] || continue
-        loop=${line%%:*}
-        check_loop "$loop"
-        if findmnt -rn -S "$loop" >/dev/null; then
-            fail "Fixture loop is mounted elsewhere"
+    local directory
+    for directory in "$bind" "$bind_source"; do
+        [[ ! -L $directory ]] || fail "Linked fixture"
+        if [[ -d $directory ]]; then
+            [[ -z $(findmnt -rn -R "$directory" -o TARGET) ]] || fail "Fixture still mounted"
+            rm -rf -- "$directory"
         fi
-        losetup -d "$loop"
-    done < <(losetup -j "$image")
-    rm -f -- "$image"
-    if [[ -d $fat ]]; then
-        rmdir -- "$fat"
-    fi
+    done
+    image_down "$btrfs" btrfs
+    image_down "$ext4" ext4
+    image_down "$fat_open" vfat
+    image_down "$fat" vfat
     rm -- "$root/owner"
     rmdir -- "$root"
 }
@@ -215,7 +269,11 @@ mounts_down() {
 workspace=$(workspace_path)
 root=$workspace/test-mounts
 fat=$root/fat
-image=$root/fat.img
+fat_open=$root/fat-open
+ext4=$root/ext4
+btrfs=$root/btrfs
+bind=$root/bind
+bind_source=$root/bind-source
 nfs=$root/nfs
 export=$root/export
 fuse=$root/nolinks

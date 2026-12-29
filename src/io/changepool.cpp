@@ -17,7 +17,7 @@ struct ChangePool::Count {
     ChangePool *owner = nullptr;
 };
 struct ChangePool::Job {
-    QByteArray key;
+    QList<QByteArray> keys;
     Location location;
     std::shared_ptr<Task> task;
     Work work;
@@ -83,6 +83,10 @@ void ChangePool::settled() {
     emit runningChanged();
 }
 void ChangePool::submit(QByteArray key, std::shared_ptr<Task> task, Work work, Location location) {
+    submitFolders({std::move(key)}, std::move(task), std::move(work), std::move(location));
+}
+void ChangePool::submitFolders(QList<QByteArray> keys, std::shared_ptr<Task> task, Work work,
+                               Location location) {
     Q_ASSERT(task->kind() == Task::Kind::Change);
     ++m_count->running;
     task->onEnd([count = m_count] { ended(count); });
@@ -94,7 +98,7 @@ void ChangePool::submit(QByteArray key, std::shared_ptr<Task> task, Work work, L
         return;
     }
     auto job = std::make_shared<Job>();
-    job->key = std::move(key);
+    job->keys = std::move(keys);
     job->location = std::move(location);
     job->task = std::move(task);
     job->work = std::move(work);
@@ -115,6 +119,10 @@ void ChangePool::updateTimer() {
     else if (!needed)
         m_timer->stop();
 }
+bool ChangePool::sharesFolder(const Job &left, const Job &right) {
+    return std::any_of(left.keys.begin(), left.keys.end(),
+                       [&](const auto &key) { return right.keys.contains(key); });
+}
 void ChangePool::schedule(const std::shared_ptr<State> &state) {
     if (state->stopped)
         return;
@@ -128,8 +136,11 @@ void ChangePool::schedule(const std::shared_ptr<State> &state) {
         }
         const bool sameFolder =
             std::any_of(state->working.begin(), state->working.end(),
-                        [&](const auto &other) { return other->key == job->key; });
-        if (sameFolder || active >= state->limits.active ||
+                        [&](const auto &other) { return sharesFolder(*other, *job); });
+        const bool earlierWaiting = std::any_of(state->queued.begin(), it, [&](const auto &other) {
+            return other->task->state().running && sharesFolder(*other, *job);
+        });
+        if (sameFolder || earlierWaiting || active >= state->limits.active ||
             int(state->working.size()) >= state->limits.total) {
             ++it;
             continue;

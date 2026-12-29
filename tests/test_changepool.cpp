@@ -37,6 +37,70 @@ static QVariantMap answerChange(const ChangePool::Progress &) { return operation
 class ChangePoolTest : public QObject {
     Q_OBJECT
 private slots:
+    void severalFoldersWaitInRequestOrder() {
+        ChangePool pool;
+        auto gate = std::make_shared<ChangeGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto first = changeTask(), bridge = changeTask(), later = changeTask();
+        pool.submitFolders({"a", "b"}, first, blockedChange(gate));
+        QTRY_COMPARE(gate->entered.load(), 1);
+        std::atomic<int> sequence = 0, bridgeOrder = 0, laterOrder = 0;
+        pool.submitFolders({"b", "c"}, bridge, [&](auto) {
+            bridgeOrder = ++sequence;
+            return operationResult("done");
+        });
+        pool.submitFolders({"c", "d"}, later, [&](auto) {
+            laterOrder = ++sequence;
+            return operationResult("done");
+        });
+        auto unrelated = changeTask();
+        pool.submitFolders({"e", "f"}, unrelated, answerChange);
+        QTRY_VERIFY(!unrelated->state().running);
+        QVERIFY(!bridge->state().started);
+        QVERIFY(!later->state().started);
+        gate->release();
+        QTRY_COMPARE(pool.threads(), 0);
+        QCOMPARE(bridgeOrder.load(), 1);
+        QCOMPARE(laterOrder.load(), 2);
+        QCOMPARE(pool.running(), 0);
+    }
+    void severalFoldersCancellationReleasesOnlyItsDependencies() {
+        ChangePool pool;
+        auto gate = std::make_shared<ChangeGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto first = changeTask(), cancelled = changeTask(), later = changeTask();
+        pool.submitFolders({"a"}, first, blockedChange(gate));
+        QTRY_COMPARE(gate->entered.load(), 1);
+        std::atomic<bool> called = false;
+        pool.submitFolders({"a", "b"}, cancelled, [&](auto) {
+            called = true;
+            return operationResult("done");
+        });
+        pool.submitFolders({"b", "c"}, later, answerChange);
+        QVERIFY(!later->state().started);
+        cancelled->cancel();
+        pool.poll();
+        QTRY_VERIFY(!later->state().running);
+        QVERIFY(first->state().running);
+        QVERIFY(!called.load());
+        gate->release();
+        QTRY_COMPARE(pool.threads(), 0);
+    }
+    void oppositeFolderOrderHasNoDeadlock() {
+        ChangePool pool;
+        auto gate = std::make_shared<ChangeGate>();
+        const auto release = qScopeGuard([&] { gate->release(); });
+        auto first = changeTask(), second = changeTask();
+        pool.submitFolders({"a", "b"}, first, blockedChange(gate));
+        QTRY_COMPARE(gate->entered.load(), 1);
+        pool.submitFolders({"b", "a"}, second, answerChange);
+        QVERIFY(!second->state().started);
+        gate->release();
+        QTRY_VERIFY(!second->state().running);
+        QTRY_COMPARE(pool.threads(), 0);
+        QCOMPARE(first->state().result.value("status").toString(), "done");
+        QCOMPARE(second->state().result.value("status").toString(), "done");
+    }
     void queuedTasksEndWhenPoolGoes() {
         auto gate = std::make_shared<ChangeGate>();
         const auto release = qScopeGuard([&] { gate->release(); });

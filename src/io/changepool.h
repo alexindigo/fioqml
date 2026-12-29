@@ -25,6 +25,8 @@ public:
     ChangePool(Clock clock, Limits limits, QObject *parent = nullptr);
     ~ChangePool() override;
     void submit(QByteArray key, std::shared_ptr<Task> task, Work work, Location location = {});
+    void submitFolders(QList<QByteArray> keys, std::shared_ptr<Task> task, Work work,
+                       Location location = {});
     void setCompletion(Completion completion);
     void poll();
     int threads() const;
@@ -38,6 +40,7 @@ private:
     struct Count;
     struct Ending;
     static qint64 steadyNow();
+    static bool sharesFolder(const Job &left, const Job &right);
     static void schedule(const std::shared_ptr<State> &state);
     static void run(const std::shared_ptr<State> &state, const std::shared_ptr<Job> &job);
     static void progress(const std::shared_ptr<State> &state, const std::shared_ptr<Job> &job);

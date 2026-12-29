@@ -1,11 +1,11 @@
 # fioqml
 
-A Linux QML module for live directory listings, path watching, file facts, reads, atomic writes and folder creation.
+A Linux QML module for live directory listings, path watching, file facts, reads and file operations.
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
 Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
 The example and consumer tests also need Quick and Quick Controls 2.
 Tests need Qt Test, libfuse3, FUSE mount access, binutils and Ninja.
-Mount tests also need dosfstools and guest sudo.
+Mount tests also need dosfstools, btrfs-progs, nfs-utils, gio, gvfs, D-Bus and guest sudo.
 
 ## Build and install
 
@@ -150,6 +150,7 @@ DirectoryModel {
 | 9 | `makePath(path, owner)` | Create missing parent folders; `real` |
 | 10 | `makeFolder(parent, name, owner)` | Create exactly one folder without replacing; fresh `entry` and per-item result |
 | 11 | `rename(entry, newName, owner)` | Rename in the same folder without replacing; `entry` and per-item result |
+| 12 | `trash(entries, owner)` | Move confirmed entries to Freedesktop trash, without copying or replacing |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
@@ -258,6 +259,56 @@ early watcher event cannot turn the rename into a removal and insertion.
 After five seconds without progress the hold ends, not the operation; a later
 completion still announces the rename and retains the old row if still present.
 
+`trash` requires a nonempty batch of entries from a listing or `stat`, not paths.
+An invalid entry, one whose path ends in `.` or `..`, a duplicate or an entry
+inside another rejects the whole batch before disk changes. Each entry's
+identity is checked again before moving it; a symbolic link itself moves and
+its target stays untouched.
+
+Trash uses `$XDG_DATA_HOME/Trash` (or `$HOME/.local/share/Trash`) on the same
+mount, otherwise `.Trash/<uid>` under a sticky `.Trash`, or `.Trash-<uid>` at
+the mount's top. Trash folders must belong to the user and, on filesystems
+that keep permissions, must not be writable by others. Links are refused
+inside the trash; the home trash path itself may follow links.
+Missing or relative `HOME` disables home trash.
+
+The `.trashinfo` record is written, synced and closed before moving the item.
+Its path retains exact bytes, including percent signs and newlines. Taken
+record or item names get a numbered suffix; long names are shortened at a
+UTF-8 boundary to leave room for `.trashinfo`. Existing records and leftover
+files are never replaced. Read-only regular files can be trashed.
+
+A mount itself, a folder containing a mount, or an item already in trash is
+refused with `mounted` or `in-trash`, including through a bind-mounted alias
+of a trash folder. A newly appearing descendant mount
+causes a never-replace move back; if that fails, the item stays in trash
+with its record and a `partial` result. If no safe same-mount trash accepts
+the rename, the item stays put with `no-trash`; there is no copy fallback.
+The hard-link fallback has the same last-check/removal limit as rename:
+a different file swapped under the old name at that instant can be removed.
+
+Trash results contain one `items` entry per input: `location`, `status`
+(`done`, `untouched`, `partial`, `unknown`), `code`, `places`, `removed`,
+`failed` and `failures`. `places` names the item and any known leftovers,
+or the candidate names when uncertain. Records are cleaned only when proven
+ours. If no move was attempted, another tool's leftover at the trash name
+does not prevent cleanup or change the item's result. After an attempted
+move, cleanup requires the item known safe at its old name and the trash
+name empty or holding another item after a known name collision. An
+ambiguous failed move leaving a different item at the trash name keeps its
+record and reports `unknown/changed`. A collision advances to the next name
+only after record cleanup; failed cleanup reports the record and its error.
+Our own empty fallback reservation instead reports `partial`, old then
+trash, with the move's error and the record kept.
+All exits, including a failed move back, check and repair a missing record
+when something remains at the trash name. Failed repair reports its error
+and any leftover record; leftover rollback reservations are reported too.
+Cancellation is checked between items, leaving unstarted items untouched;
+earlier successes remain done. Other failures do not stop later items.
+Multi-folder batches queue behind earlier changes sharing any parent.
+Source, trash-files and trash-info models recheck before `finished`;
+trash removes a row and never emits `entryRenamed`.
+
 ## FileOperation
 
 All asynchronous `Files` functions return a `FileOperation`.
@@ -337,15 +388,33 @@ Polling and stalled reads follow the same rules as `DirectoryModel`.
 
 The hook checks C++ formatting and shell scripts in resource-limited Podman.
 All builds and tests run in the assigned VM, not the development host.
-For `-DFIO_MOUNT_TESTS=ON`, prepare the FAT image with guest sudo:
-`FIO_TEST_WORKSPACE="$PWD" bash src/tests/mounts.sh up`. Set `FIO_TEST_FAT_ROOT="$PWD/test-mounts/fat"`
-for `ctest`, then always run `bash src/tests/mounts.sh down` with guest sudo,
-including after failure, passing `FIO_TEST_WORKSPACE` to both `up` and `down`.
+For `-DFIO_MOUNT_TESTS=ON`, run `src/tests/mounts.sh up` with guest sudo,
+`FIO_TEST_WORKSPACE="$PWD"` and `FIO_TEST_NOLINKSFS="$PWD/build/debug/tests/nolinksfs"`.
+It prepares two FAT images (0755 and 0777), ext4, btrfs with a nested subvolume,
+a bind mount, loopback NFS and a FUSE filesystem without hard links or
+never-replace rename. For `ctest`, export these paths inside the guest:
+
+```sh
+export FIO_TEST_WORKSPACE="$PWD"
+export FIO_TEST_FAT_ROOT="$PWD/test-mounts/fat"
+export FIO_TEST_FAT_OPEN_ROOT="$PWD/test-mounts/fat-open"
+export FIO_TEST_EXT4_ROOT="$PWD/test-mounts/ext4"
+export FIO_TEST_BTRFS_ROOT="$PWD/test-mounts/btrfs"
+export FIO_TEST_SUBVOLUME_ROOT="$PWD/test-mounts/btrfs/nested"
+export FIO_TEST_BIND_ROOT="$PWD/test-mounts/bind"
+export FIO_TEST_NFS_ROOT="$PWD/test-mounts/nfs"
+export FIO_TEST_NFS_EXPORT="$PWD/test-mounts/export"
+export FIO_TEST_FUSE_ROOT="$PWD/test-mounts/nolinks"
+```
+
+Always run `src/tests/mounts.sh down` with guest sudo and the same workspace,
+including after failure. Keep `HOME`, `XDG_DATA_HOME` and `TMPDIR` inside
+that workspace. Gio tests start a private session bus and trash backend.
 The scripts refuse an unset workspace. `tests/test_mount_setup.sh` tests partial setup cleanup.
 The `consumer` test uses the example's actual list over 20,000 changing files.
 The `install` test builds a separate QML app, hides the build-tree module,
 then checks installed imports, ELF dependencies and the live process's libraries.
-Rename, trash, delete, thumbnails and drive management are not included yet.
+Permanent deletion, thumbnails and drive management are not included yet.
 
 ## License
 
