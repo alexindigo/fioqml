@@ -4,10 +4,12 @@
 #include <QCoreApplication>
 #include <QThread>
 #include <atomic>
+#include <cerrno>
 #include <fcntl.h>
 #include <linux/openat2.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <type_traits>
 
 namespace Fio::Sys {
 namespace {
@@ -15,40 +17,85 @@ namespace {
 std::atomic<quint64> uiCalls = 0;
 std::atomic<int> pollTimeout = 0;
 
-void recordCall() {
 #ifdef FIO_TESTING
+// A pointer only: nothing used by a detached worker has a static destructor.
+thread_local Hook *currentHook = nullptr;
+
+void recordCall() {
     const auto app = QCoreApplication::instance();
     if (app && app->thread() == QThread::currentThread())
         ++uiCalls;
-#endif
 }
+
+int runHook(Hook *hook, const Call &call, Phase phase) {
+    if (!hook)
+        return 0;
+    const auto saved = currentHook;
+    currentHook = nullptr;
+    const auto error = (*hook)(call, phase);
+    currentHook = saved;
+    return error;
+}
+
+template <typename Work> auto invoke(Call call, Work work) {
+    using Result = decltype(work());
+    recordCall();
+    const auto hook = currentHook;
+    auto error = runHook(hook, call, Phase::Before);
+    if (!error) {
+        const auto result = work();
+        const int saved = errno;
+        if constexpr (std::is_pointer_v<Result>)
+            call.result = reinterpret_cast<qintptr>(result);
+        else
+            call.result = static_cast<qintptr>(result);
+        error = runHook(hook, call, Phase::After);
+        if (!error) {
+            errno = saved;
+            return result;
+        }
+    }
+    errno = error;
+    if constexpr (std::is_pointer_v<Result>)
+        return Result(nullptr);
+    else
+        return Result(-1);
+}
+
+#define FIO_SYS_CALL(call, expression) invoke(call, [&] { return (expression); })
+#else
+#define FIO_SYS_CALL(call, expression) (expression)
+#endif
 
 } // namespace
 
+#ifdef FIO_TESTING
+ScopedHook::ScopedHook(Hook hook) : m_hook(std::move(hook)), m_previous(currentHook) {
+    currentHook = &m_hook;
+}
+ScopedHook::~ScopedHook() { currentHook = m_previous; }
+#endif
+
 int open(const QByteArray &path, int flags) {
-    recordCall();
-    return ::open(path.constData(), flags);
+    return FIO_SYS_CALL((Call{CallKind::Open, -1, path, flags}), ::open(path.constData(), flags));
 }
 
 ssize_t read(int fd, void *buffer, size_t size) {
-    recordCall();
-    return ::read(fd, buffer, size);
+    return FIO_SYS_CALL((Call{CallKind::Read, fd, {}, 0, 0, buffer}), ::read(fd, buffer, size));
 }
 
 off_t seek(int fd, off_t offset, int whence) {
-    recordCall();
-    return ::lseek(fd, offset, whence);
+    return FIO_SYS_CALL((Call{CallKind::Seek, fd, {}, whence}), ::lseek(fd, offset, whence));
 }
 
-int close(int fd) {
-    recordCall();
-    return ::close(fd);
-}
+int close(int fd) { return FIO_SYS_CALL((Call{CallKind::Close, fd}), ::close(fd)); }
 
 int poll(pollfd *fds, nfds_t count, int timeout) {
-    recordCall();
+#ifdef FIO_TESTING
     pollTimeout = timeout;
-    return ::poll(fds, count, timeout);
+#endif
+    return FIO_SYS_CALL((Call{CallKind::Poll, -1, {}, timeout, 0, fds}),
+                        ::poll(fds, count, timeout));
 }
 
 quint64 uiThreadCalls() { return uiCalls.load(); }
@@ -58,49 +105,49 @@ void resetUiThreadCalls() { uiCalls = 0; }
 int lastPollTimeout() { return pollTimeout.load(); }
 
 int openAt(int fd, const QByteArray &path, int flags) {
-    recordCall();
-    return ::openat(fd, path.constData(), flags);
+    return FIO_SYS_CALL((Call{CallKind::OpenAt, fd, path, flags}),
+                        ::openat(fd, path.constData(), flags));
 }
 
 int openAtNoMount(int fd, const QByteArray &path, int flags) {
-    recordCall();
     const open_how how{static_cast<quint64>(flags), 0, RESOLVE_NO_XDEV};
-    return static_cast<int>(::syscall(SYS_openat2, fd, path.constData(), &how, sizeof(how)));
+    return FIO_SYS_CALL(
+        (Call{CallKind::OpenAtNoMount, fd, path, flags}),
+        static_cast<int>(::syscall(SYS_openat2, fd, path.constData(), &how, sizeof(how))));
 }
 
 int statAt(int fd, const QByteArray &path, int flags, unsigned mask, struct statx *facts) {
-    recordCall();
-    return ::statx(fd, path.constData(), flags, mask, facts);
+    return FIO_SYS_CALL((Call{CallKind::StatAt, fd, path, flags, mask, facts}),
+                        ::statx(fd, path.constData(), flags, mask, facts));
 }
 
 ssize_t readLinkAt(int fd, const QByteArray &path, char *buffer, size_t size) {
-    recordCall();
-    return ::readlinkat(fd, path.constData(), buffer, size);
+    return FIO_SYS_CALL((Call{CallKind::ReadLinkAt, fd, path, 0, 0, buffer}),
+                        ::readlinkat(fd, path.constData(), buffer, size));
 }
 
 DIR *openDirectory(int fd) {
-    recordCall();
-    return ::fdopendir(fd);
+    return FIO_SYS_CALL((Call{CallKind::OpenDirectory, fd}), ::fdopendir(fd));
 }
 
 dirent *readDirectory(DIR *directory) {
-    recordCall();
-    return ::readdir(directory);
+    return FIO_SYS_CALL((Call{CallKind::ReadDirectory, -1, {}, 0, 0, directory}),
+                        ::readdir(directory));
 }
 
 int closeDirectory(DIR *directory) {
-    recordCall();
-    return ::closedir(directory);
+    return FIO_SYS_CALL((Call{CallKind::CloseDirectory, -1, {}, 0, 0, directory}),
+                        ::closedir(directory));
 }
 
 int accessAt(int fd, const QByteArray &path, int mode) {
-    recordCall();
-    return ::faccessat(fd, path.constData(), mode, 0);
+    return FIO_SYS_CALL((Call{CallKind::AccessAt, fd, path, mode}),
+                        ::faccessat(fd, path.constData(), mode, 0));
 }
 
 int duplicate(int fd) {
-    recordCall();
-    return ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    return FIO_SYS_CALL((Call{CallKind::Duplicate, fd}), ::fcntl(fd, F_DUPFD_CLOEXEC, 0));
 }
 
+#undef FIO_SYS_CALL
 } // namespace Fio::Sys

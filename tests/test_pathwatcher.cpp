@@ -44,6 +44,23 @@ struct Fixture {
     void drain() { services.hub->setPausedForTest(false); }
 };
 
+// The first reading of the mount table is announced as well, and makes each path look again.
+static bool lookedAgain(DirectoryServices &services, const PathWatcher &watcher,
+                        const QSignalSpy &mountsChanged) {
+    const auto quiet = [&] {
+        return !timer(watcher, "fioqml-gather") && services.reads->threads() == 0;
+    };
+    return QTest::qWaitFor(
+        [&] {
+            if (mountsChanged.isEmpty() || !quiet())
+                return false;
+            // Answers are posted before their thread is gone.
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+            return quiet();
+        },
+        30000);
+}
+
 struct Gate {
     std::mutex mutex;
     std::condition_variable condition;
@@ -182,6 +199,7 @@ private slots:
 
     void idleValidityAndFirstStamp() {
         Fixture f;
+        QSignalSpy mounts(f.services.mounts.get(), &MountTable::changed);
         QVERIFY(f.watcher.ready());
         QCOMPARE(f.watcher.watching(), PathWatcher::Off);
         QVERIFY(f.watcher.findChildren<QTimer *>().isEmpty());
@@ -194,6 +212,7 @@ private slots:
         f.watcher.setPaths({f.path(), "relative", 44, "", QVariant::fromValue(Location(f.path()))});
         QVERIFY(!f.watcher.ready());
         QTRY_VERIFY(f.watcher.ready());
+        QVERIFY(lookedAgain(f.services, f.watcher, mounts));
         QCOMPARE(f.watcher.paths(), QVariantList{QVariant::fromValue(Location(f.path()))});
         QCOMPARE(paths.count(), 1);
         QCOMPARE(ready.count(), 2);
@@ -362,10 +381,11 @@ private slots:
             ++*reads;
             return readPathStamp(path, mounts, hub, watches, progress);
         };
+        QSignalSpy mountsChanged(services.mounts.get(), &MountTable::changed);
         PathWatcher watcher(&services, nullptr);
         watcher.setPaths({f.path(), f.path("remote")});
         QTRY_VERIFY(watcher.ready());
-        QTRY_COMPARE(services.reads->threads(), 0);
+        QVERIFY(lookedAgain(services, watcher, mountsChanged));
         QCOMPARE(watcher.watching(), PathWatcher::Polling);
         QCOMPARE(watcher.findChildren<QTimer *>("fioqml-poll").size(), 1);
         const int before = *reads;

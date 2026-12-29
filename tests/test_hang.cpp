@@ -2,10 +2,13 @@
 #include "core/sys.h"
 #include "directory/directorymodel.h"
 #include "directory/pathwatcher.h"
+#include "qml/files.h"
 #include <QAbstractItemModelTester>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QSocketNotifier>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QtTest>
 #include <atomic>
 #include <cerrno>
@@ -260,6 +263,91 @@ private slots:
         QVERIFY(!qEnvironmentVariable("TMPDIR").isEmpty());
         QVERIFY(QDir().mkpath(testRoot()));
         QVERIFY(cleanupStaleMounts());
+    }
+
+    void filesEngineGoneDuringBlockedFacts() {
+        HangMount mount;
+        QVERIFY(mount.start());
+        const auto services = DirectoryServices::instance();
+        QTRY_VERIFY(services->mounts->loaded());
+        auto engine = std::make_unique<QQmlEngine>();
+        QQmlComponent component(engine.get());
+        component.setData("import QtQml\nimport Fio\nQtObject {}", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        object.reset();
+        const auto files = engine->singletonInstance<Files *>("Fio", "Files");
+        QVERIFY(files);
+        engine->globalObject().setProperty("Files", engine->newQObject(files));
+        engine->globalObject().setProperty("target", mount.path("one"));
+        QVERIFY(mount.command("hang facts /one"));
+        auto value = engine->evaluate("Files.stat(target)");
+        QPointer<FileOperation> operation = qobject_cast<FileOperation *>(value.toQObject());
+        QVERIFY(operation);
+        const auto task = operation->task();
+        value = QJSValue();
+        QTRY_VERIFY(mount.seen("blocked facts /one"));
+        QVERIFY(task->state().started);
+        engine->collectGarbage();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(operation);
+        QVERIFY(operation->running());
+        engine.reset();
+        QVERIFY(operation.isNull());
+        QVERIFY(task->state().running);
+        QVERIFY(mount.release());
+        QTRY_VERIFY(!task->state().running);
+        QCOMPARE(task->state().result.value("status").toString(), "done");
+        QTRY_COMPARE(services->reads->threads(), 0);
+        QVERIFY(mount.stop());
+    }
+
+    void factsDoNotBlockContainingFolder_data() {
+        QTest::addColumn<bool>("link");
+        QTest::newRow("mount-point") << false;
+        QTest::newRow("link-into-mount") << true;
+    }
+
+    void factsDoNotBlockContainingFolder() {
+        QFETCH(bool, link);
+        HangMount mount;
+        QVERIFY(mount.start());
+        QTemporaryDir local(testRoot() + "/local-XXXXXX");
+        const auto parent = link ? local.path() : mount.folder.path();
+        const auto target = parent + (link ? "/remote" : "/mount");
+        const QString key = link ? "facts /one" : "facts /";
+        QVERIFY(makeFile(parent + "/local"));
+        if (link)
+            QVERIFY(::symlink(mount.path("one").toUtf8().constData(),
+                              target.toUtf8().constData()) == 0);
+        auto now = std::make_shared<std::atomic<qint64>>(0);
+        DirectoryServices services(nullptr, [now] { return now->load(); });
+        QTRY_VERIFY(services.mounts->loaded());
+        Files files(&services, nullptr);
+        QVERIFY(mount.command("hang " + key));
+        std::unique_ptr<FileOperation> blocked(files.stat(target));
+        QTRY_VERIFY(mount.seen("blocked " + key));
+        UnwatchedModel model(&services, nullptr);
+        for (int phase = 0; phase < 2; ++phase) {
+            if (phase) {
+                *now = 6000;
+                services.reads->poll();
+                QTRY_VERIFY(!blocked->running());
+                QCOMPARE(blocked->result().value("code").toString(), "not-responding");
+            }
+            model.setPath(QString());
+            model.setPath(parent);
+            QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+            QVERIFY(model.indexOf(parent + "/local") >= 0);
+            std::unique_ptr<FileOperation> sibling(files.stat(parent + "/local"));
+            QTRY_VERIFY(!sibling->running());
+            QCOMPARE(sibling->result().value("status").toString(), "done");
+            const auto item = sibling->result().value("items").toList().first().toMap();
+            QVERIFY(item.value("exists").toBool());
+        }
+        QVERIFY(mount.release());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QVERIFY(mount.stop());
     }
 
     void pollingSkipsHungKeyAndRecovers() {

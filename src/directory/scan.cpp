@@ -3,6 +3,7 @@
 #include "core/kio_readlink.h"
 #include "core/kio_stat.h"
 #include "core/sys.h"
+#include "core/operationresult.h"
 #include "kio_names.h"
 #include <algorithm>
 #include <cerrno>
@@ -256,27 +257,7 @@ void scanName(ScanResult &result, int fd, const Location &physicalFolder, const 
 
 } // namespace
 
-QByteArray scanErrorCode(int error) {
-    switch (error) {
-    case ENOENT:
-        return "missing";
-    case EACCES:
-    case EPERM:
-        return "permission";
-    case ENOTDIR:
-        return "not-a-folder";
-    case ELOOP:
-        return "link-loop";
-    case ENAMETOOLONG:
-        return "name-too-long";
-    case ETIMEDOUT:
-        return "not-responding";
-    case EINVAL:
-        return "invalid";
-    default:
-        return "unavailable";
-    }
-}
+QByteArray scanErrorCode(int error) { return pathErrorCode(error); }
 
 ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,
                       const ScanOptions &options) {

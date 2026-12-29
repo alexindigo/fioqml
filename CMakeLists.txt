@@ -20,13 +20,18 @@ qt_add_qml_module(fioqml URI Fio VERSION 1.0
     NO_PLUGIN_OPTIONAL
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml/Fio"
     SOURCES src/core/location.h src/core/location.cpp src/core/entry.h src/core/entry.cpp
+    src/core/revision.h src/core/revision.cpp
+    src/io/fileoperation.h src/io/fileoperation.cpp
     src/qml/files.h src/qml/files.cpp
     src/directory/directorymodel.h src/directory/directorymodel.cpp
     src/directory/pathwatcher.h src/directory/pathwatcher.cpp)
 target_sources(fioqml PRIVATE
     src/core/typerules.h src/core/typerules.cpp src/core/nameorder.h src/core/nameorder.cpp
     src/core/sys.h src/core/sys.cpp src/core/mounttable.h src/core/mounttable.cpp
-    src/io/readpool.h src/io/readpool.cpp)
+    src/io/keyedqueue.h src/io/readpool.h src/io/readpool.cpp)
+target_sources(fioqml PRIVATE
+    src/core/place.h src/core/place.cpp src/core/operationresult.h src/core/operationresult.cpp
+    src/io/task.h src/io/task.cpp src/io/facts.h src/io/facts.cpp src/io/query.h src/io/query.cpp)
 target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
     src/core/kio_readlink.h src/core/kio_readlink.cpp
     src/directory/kio_names.h src/directory/kio_names.cpp

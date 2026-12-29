@@ -6,8 +6,53 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef FIO_TESTING
+#include <functional>
+#endif
 
 namespace Fio::Sys {
+
+#ifdef FIO_TESTING
+enum class CallKind {
+    Open,
+    Read,
+    Seek,
+    Close,
+    Poll,
+    OpenAt,
+    OpenAtNoMount,
+    StatAt,
+    ReadLinkAt,
+    OpenDirectory,
+    ReadDirectory,
+    CloseDirectory,
+    AccessAt,
+    Duplicate
+};
+enum class Phase { Before, After };
+struct Call {
+    CallKind kind;
+    int fd = -1;
+    QByteArray path = {};
+    int flags = 0;
+    unsigned mask = 0;
+    void *output = nullptr;
+    qintptr result = -1;
+};
+// Return an errno to fail; After runs only if the real call was made.
+using Hook = std::function<int(const Call &, Phase)>;
+class ScopedHook {
+public:
+    explicit ScopedHook(Hook hook);
+    ~ScopedHook();
+    ScopedHook(const ScopedHook &) = delete;
+    ScopedHook &operator=(const ScopedHook &) = delete;
+
+private:
+    Hook m_hook;
+    Hook *m_previous;
+};
+#endif
 
 int open(const QByteArray &path, int flags);
 ssize_t read(int fd, void *buffer, size_t size);

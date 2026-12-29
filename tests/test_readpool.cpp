@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include "io/keyedqueue.h"
 #include "io/readpool.h"
 #include <QProcess>
 #include <QTimer>
@@ -60,6 +61,47 @@ private slots:
         QTRY_VERIFY(!timer->isActive());
         stuck->release();
         QTRY_COMPARE(pool.threads(), 0);
+    }
+
+    void linesOfferOnlyTheirFirstJob() {
+        KeyedQueue<int> queue;
+        using Answer = KeyedQueue<int>::Answer;
+        QVERIFY(queue.isEmpty());
+        const QByteArrayList keys{"a", "b", "a", "c", "b", "a"};
+        for (int i = 0; i < keys.size(); ++i)
+            queue.append(keys[i], i);
+        QList<int> offered;
+        queue.visitFirst([&](int job) {
+            offered.append(job);
+            return Answer::Keep;
+        });
+        QCOMPARE(offered, (QList<int>{0, 1, 3}));
+        offered.clear();
+        queue.visitFirst([&](int job) {
+            offered.append(job);
+            return job == 1 ? Answer::Stop : Answer::Take;
+        });
+        // Job 2 is now the first of its line, but younger than 1.
+        QCOMPARE(offered, (QList<int>{0, 1}));
+        offered.clear();
+        queue.visitFirst([&](int job) {
+            offered.append(job);
+            return Answer::Keep;
+        });
+        QCOMPARE(offered, (QList<int>{1, 2, 3}));
+        QCOMPARE(queue.takeIf([](int job) { return job % 2 == 1; }), (std::vector<int>{1, 5, 3}));
+        QCOMPARE(queue.takeLine("a"), std::vector<int>{2});
+        QVERIFY(queue.takeLine("a").empty());
+        offered.clear();
+        queue.visitFirst([&](int job) {
+            offered.append(job);
+            return Answer::Take;
+        });
+        QCOMPARE(offered, QList<int>{4});
+        QVERIFY(queue.isEmpty());
+        queue.append("a", 7);
+        queue.clear();
+        QVERIFY(queue.isEmpty());
     }
 
     void queuedPerKey() {
@@ -199,6 +241,91 @@ private slots:
         QTRY_COMPARE(errors, 17);
         gate->release();
         QTRY_COMPARE(pool.threads(), 0);
+    }
+
+    void fullPoolDoesNotWalkItsQueue_data() {
+        QTest::addColumn<bool>("stuck");
+        QTest::newRow("active") << false;
+        QTest::newRow("physical") << true;
+    }
+    void fullPoolDoesNotWalkItsQueue() {
+        QFETCH(bool, stuck);
+        auto now = std::make_shared<std::atomic<qint64>>(0);
+        ReadPool pool([now] { return now->load(); }, {2, 2, stuck ? 3 : 4});
+        auto gate = std::make_shared<Gate>();
+        auto last = std::make_shared<Gate>();
+        int first = 0;
+        for (int i = 0; i < 2; ++i)
+            pool.submit(QByteArray::number(i), true, this, blocked(gate), [&](auto) { ++first; });
+        QTRY_COMPARE(gate->entered.load(), 2);
+        if (stuck) {
+            *now = 5000;
+            pool.poll();
+            pool.submit("third", true, this, blocked(last), [&](auto) { ++first; });
+            QTRY_COMPARE(last->entered.load(), 1);
+        }
+        const auto before = pool.queueSteps();
+        QList<int> done;
+        QList<QByteArray> errors;
+        for (int i = 0; i < 100; ++i)
+            pool.submit("waiting-" + QByteArray::number(i), true, this, answer,
+                        [&, i](auto result) {
+                            done.append(i);
+                            errors.append(result.error);
+                        });
+        QCOMPARE(pool.queueSteps(), before);
+        gate->release();
+        last->release();
+        QTRY_COMPARE(done.size(), 100);
+        QTRY_COMPARE(first, stuck ? 3 : 2);
+        QCOMPARE(errors.count(stuck ? "not-responding" : ""), 100);
+        QTRY_COMPARE(pool.threads(), 0);
+    }
+
+    void oneLongLineIsNotWalked() {
+        ReadPool pool;
+        auto gate = std::make_shared<Gate>();
+        QList<int> done;
+        pool.submit("mount", false, this, blocked(gate), [&](auto) { done.append(-1); });
+        QTRY_COMPARE(gate->entered.load(), 1);
+        const auto before = pool.queueSteps();
+        for (int i = 0; i < 200; ++i)
+            pool.submit("mount", false, this, answer, [&, i](auto) { done.append(i); });
+        // Threads are free, so every new job makes the pool look, but only at the first one.
+        QCOMPARE(pool.queueSteps() - before, quint64(200));
+        int other = 0;
+        pool.submit("other", true, this, answer, [&](auto) { ++other; });
+        QTRY_COMPARE(other, 1);
+        QVERIFY(done.isEmpty());
+        gate->release();
+        QTRY_COMPARE(done.size(), 201);
+        for (int i = 0; i < done.size(); ++i)
+            QCOMPARE(done[i], i - 1);
+        QTRY_COMPARE(pool.threads(), 0);
+    }
+
+    void firstJobsStartOldestFirst() {
+        ReadPool pool([] { return qint64(0); }, {1, 1, 2});
+        auto gate = std::make_shared<Gate>();
+        QByteArrayList started;
+        pool.submit("busy", true, this, blocked(gate), [](auto) {});
+        QTRY_COMPARE(gate->entered.load(), 1);
+        std::mutex mutex;
+        const QByteArrayList keys{"b", "a", "b", "c", "a"};
+        int done = 0;
+        for (const auto &key : keys)
+            pool.submit(
+                key, true, this,
+                [&, key](const auto &) {
+                    std::lock_guard lock(mutex);
+                    started.append(key);
+                    return ReadPool::Result{};
+                },
+                [&](auto) { ++done; });
+        gate->release();
+        QTRY_COMPARE(done, keys.size());
+        QTRY_COMPARE(pool.threads(), 0);
+        QCOMPARE(started, keys);
     }
 
     void requesterGoneAndQueuedDelivery() {

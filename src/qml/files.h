@@ -2,20 +2,44 @@
 #pragma once
 
 #include "core/location.h"
+#include "core/revision.h"
+#include "io/fileoperation.h"
+#include <QHash>
+#include <QJSValue>
 #include <QObject>
+#include <QPointer>
 #include <QtQml/qqmlregistration.h>
 
 namespace Fio {
+
+class DirectoryServices;
 
 class Files : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
+    Q_PROPERTY(Fio::Revision absent READ absent CONSTANT)
+    Q_PROPERTY(int running READ running NOTIFY runningChanged)
 public:
     explicit Files(QObject *parent = nullptr);
+    Files(DirectoryServices *services, QObject *parent);
+    Revision absent() const;
+    int running() const;
     Q_INVOKABLE Fio::Location location(const QVariant &value) const;
     Q_INVOKABLE QStringList suffixes(const QVariantList &typeFilter) const;
     Q_INVOKABLE bool matches(const QString &name, const QVariantList &typeFilter) const;
+    Q_INVOKABLE Fio::FileOperation *stat(const QVariant &items, QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *resolve(const QVariant &path, QObject *owner = nullptr);
+signals:
+    void runningChanged();
+    void finished(Fio::FileOperation *operation, const QVariantMap &result);
+
+private:
+    FileOperation *query(QList<Location> paths, bool resolve, QObject *owner);
+    void completed(FileOperation *view, const QVariantMap &result);
+    void ownerGone(FileOperation *view);
+    DirectoryServices *m_services;
+    QHash<FileOperation *, QJSValue> m_roots;
 };
 
 } // namespace Fio

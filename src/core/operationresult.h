@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+#include "location.h"
+#include <QVariantMap>
+
+namespace Fio {
+
+QVariantMap operationResult(const QString &status, const QByteArray &code = {},
+                            const Location &location = {}, QVariantMap fields = {});
+QVariantMap itemFailure(const Location &location, const QByteArray &code);
+QVariantMap factsResult(const QVariantList &items);
+QByteArray fileErrorCode(int error);
+QByteArray pathErrorCode(int error);
+Location itemLocation(const QVariant &value);
+QVariantList itemList(const QVariant &value);
+
+} // namespace Fio

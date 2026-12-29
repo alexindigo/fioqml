@@ -36,6 +36,9 @@ public:
     void poll();
     bool stuck(const QByteArray &key) const;
     int threads() const;
+#ifdef FIO_TESTING
+    quint64 queueSteps() const;
+#endif
 
 private:
     struct State;

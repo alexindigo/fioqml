@@ -1,6 +1,6 @@
 # fioqml
 
-A Linux QML module for live directory listings and path watching.
+A Linux QML module for live directory listings, path watching and file facts.
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
 Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
 The example and consumer tests also need Quick and Quick Controls 2.
@@ -141,6 +141,72 @@ DirectoryModel {
 | 1 | `location(value)` | From an absolute path, local `file:` URI, raw bytes or location |
 | 2 | `suffixes(typeFilter)` | Literal suffixes without dots, in rule order, deduplicated ignoring case |
 | 3 | `matches(name, typeFilter)` | Whether the name matches any rule; empty rules accept all |
+| 4 | `stat(items, owner)` | Fresh facts for one item or a list, in input order, duplicates kept |
+| 5 | `resolve(path, owner)` | Real location, existence, parent existence and nearest existing parent |
+
+An item is a path string, location or entry. The optional owner is a QObject:
+destroying it drops a query without signals. Neither query touches disk on the
+calling thread. `Files.absent` is the opaque revision for a missing file.
+`Files.running` counts changes and is currently always 0; no changes exist yet.
+
+```qml
+import QtQml
+import Fio
+
+QtObject {
+    Component.onCompleted: {
+        const operation = Files.stat(["/home/me/photo.png", "/home/me/missing"])
+        operation.finished.connect(result => {
+            for (const item of result.items)
+                console.log(item.location.uri, item.exists, item.kind, item.code)
+        })
+    }
+}
+```
+
+`stat` items have `entry`, `location`, `exists`, `isLink`, `isBroken`, `kind`,
+`targetKind`, `size`, `modified`, `readable`, `writable`, `searchable`,
+`isNetwork` and `code`. Kinds are `file`, `folder`, `link` or `other`.
+Link size and date describe its target; a broken link exists but has neither.
+Permissions use the real user's access rights, following links.
+Missing last names have `exists: false` and no code. Missing intermediate
+components or failed lookups carry an error code instead.
+Queries use the item's own path or mount as their read key, so a stalled
+mount point or link target does not stall its containing folder.
+
+`resolve` results add `real`, `exists`, `parentExists`, `nearestExisting`.
+It follows links, including a broken final link whose target folder exists.
+For a missing last name, `real` is the real parent plus that name.
+An earlier missing component, `missing/../x` or `file/../x` fails rather than
+cleaning up the path text.
+
+## FileOperation
+
+`stat` and `resolve` return a `FileOperation`.
+
+| # | Property / function | Meaning |
+|---|---|---|
+| 1 | `running` | True until the result is delivered |
+| 2 | `cancelling` | Cancellation was requested |
+| 3 | `progress` | `{done, total}` in items; `total` is -1 until known |
+| 4 | `result` | Empty until completion, then the result map |
+| 5 | `cancel()` | Request cancellation; it does not undo work |
+
+`finished(result)` comes once, after the requesting call returns.
+`Files.finished(operation, result)` follows it; the library retains the
+operation through both signals. Afterwards JavaScript can collect it when
+the app no longer holds it. Each engine has its own `Files` and views.
+Destroying an engine detaches its views; workers never refer to QML.
+C++ callers without an engine own and delete their views.
+
+Every result has `status`, `code` and `location`. Status is `done`, `partial`,
+`failed` or `cancelled`; code and location describe the first error.
+For `stat`, no item errors means `done`, some means `partial`, all means
+`failed`. An empty list is `done`. A missing last name is a successful answer.
+Cancelling a query keeps completed items and marks unanswered items `unknown`.
+`stateChanged()` reports property changes.
+
+## Location values
 
 | # | Location property / function | Meaning |
 |---|---|---|
@@ -195,7 +261,7 @@ All builds and tests run in the assigned VM, not the development host.
 The `consumer` test uses the example's actual list over 20,000 changing files.
 The `install` test builds a separate QML app, hides the build-tree module,
 then checks installed imports, ELF dependencies and the live process's libraries.
-File contents, file operations, thumbnails and drive management are not included.
+File contents, file changes, thumbnails and drive management are not included.
 
 ## License
 
