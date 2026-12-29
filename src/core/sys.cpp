@@ -5,6 +5,8 @@
 #include <QThread>
 #include <atomic>
 #include <fcntl.h>
+#include <linux/openat2.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace Fio::Sys {
@@ -54,5 +56,51 @@ quint64 uiThreadCalls() { return uiCalls.load(); }
 void resetUiThreadCalls() { uiCalls = 0; }
 
 int lastPollTimeout() { return pollTimeout.load(); }
+
+int openAt(int fd, const QByteArray &path, int flags) {
+    recordCall();
+    return ::openat(fd, path.constData(), flags);
+}
+
+int openAtNoMount(int fd, const QByteArray &path, int flags) {
+    recordCall();
+    const open_how how{static_cast<quint64>(flags), 0, RESOLVE_NO_XDEV};
+    return static_cast<int>(::syscall(SYS_openat2, fd, path.constData(), &how, sizeof(how)));
+}
+
+int statAt(int fd, const QByteArray &path, int flags, unsigned mask, struct statx *facts) {
+    recordCall();
+    return ::statx(fd, path.constData(), flags, mask, facts);
+}
+
+ssize_t readLinkAt(int fd, const QByteArray &path, char *buffer, size_t size) {
+    recordCall();
+    return ::readlinkat(fd, path.constData(), buffer, size);
+}
+
+DIR *openDirectory(int fd) {
+    recordCall();
+    return ::fdopendir(fd);
+}
+
+dirent *readDirectory(DIR *directory) {
+    recordCall();
+    return ::readdir(directory);
+}
+
+int closeDirectory(DIR *directory) {
+    recordCall();
+    return ::closedir(directory);
+}
+
+int accessAt(int fd, const QByteArray &path, int mode) {
+    recordCall();
+    return ::faccessat(fd, path.constData(), mode, 0);
+}
+
+int duplicate(int fd) {
+    recordCall();
+    return ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+}
 
 } // namespace Fio::Sys

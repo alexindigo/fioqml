@@ -1,6 +1,14 @@
 # Upstream provenance
 
-No upstream C++ routines have been copied yet.
+KIO extracts are pinned to v6.30.0,
+`9e623578249516599d6f5373bb7f4daefe2d59ac`. Only LGPL-2.0-or-later
+files are used. Extracts keep their original notices in separate files.
+
+| # | Our files | KIO source and lines | Adaptation |
+|---|---|---|---|
+| 1 | `src/core/kio_readlink.{h,cpp}` | `src/kioworkers/file/file_unix.cpp` 142-172 | Descriptor-relative readlink, optional error result, bounded initial allocation and overflow check; no logging |
+| 2 | `src/core/kio_stat.{h,cpp}` | `src/kioworkers/file/stat_unix.h` 30-71, 90-105, 134-140 | Fixed listing mask, added ctime; immutable facts, optional fields; no KIO flags or platform fallbacks |
+| 3 | `src/directory/kio_names.{h,cpp}` | `src/core/kcoredirlister.cpp` 1203-1212 | Byte-name set for a single complete scan, also omit dot entries; no cache or logging |
 
 The build and QML module structure was informed by imvqml, without copying
 its source. Hook and container setup follow configqml; license texts are
