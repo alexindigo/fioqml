@@ -1,6 +1,6 @@
 # fioqml
 
-A Linux QML module for live directory listings, path watching, file facts, reads and atomic writes.
+A Linux QML module for live directory listings, path watching, file facts, reads, atomic writes and folder creation.
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
 Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
 The example and consumer tests also need Quick and Quick Controls 2.
@@ -148,12 +148,18 @@ DirectoryModel {
 | 7 | `readText(item, maxBytes, owner)` | Strict UTF-8 prefix, `truncated` and `revision` |
 | 8 | `writeAtomic(path, data, options, owner)` | Save UTF-8 text or an ArrayBuffer; `revision`, `durable` |
 | 9 | `makePath(path, owner)` | Create missing parent folders; `real` |
+| 10 | `makeFolder(parent, name, owner)` | Create exactly one folder without replacing; fresh `entry` and per-item result |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
 calling thread. `Files.absent` is the opaque revision for a missing file.
 `Files.running` counts queued and working changes across all engines.
 Destroying an owner or engine does not cancel a change.
+Changes finish only after every open model of the touched folder has rechecked
+the names, including models opened through another path and `watch: false` models.
+Failed or timed-out model reads, navigation and destruction release that wait.
+The next queued change can run while the previous result waits for models.
+Models and path watchers can be destroyed after the process services at exit.
 
 ```qml
 import QtQml
@@ -220,6 +226,10 @@ Owner, hard links and extended attributes are not preserved.
 Cancelling a write is checked until the swap, and cannot undo it afterwards.
 `makePath` accepts existing folders and links to folders, creating one component
 at a time; cancellation keeps already-created folders.
+`makeFolder` never creates parents and reports `exists` for any taken name.
+It uses mode 0777 with the user's umask. Once started it is not cancelled.
+If creation reports an error but a folder is there, its item is `unknown`
+and `places` names it; no uncertain folder is removed.
 
 Changes run four at once and queue in order per requested parent path.
 A change without progress for five seconds frees an active slot but keeps
@@ -238,7 +248,8 @@ All asynchronous `Files` functions return a `FileOperation`.
 | 4 | `result` | Empty until completion, then the result map |
 | 5 | `cancel()` | Request cancellation; it does not undo work |
 
-`finished(result)` comes once, after the requesting call returns.
+`finished(result)` comes once, after the requesting call returns and models
+have applied the change or finished their failed recheck.
 `Files.finished(operation, result)` follows it; the library retains the
 operation through both signals. Afterwards JavaScript can collect it when
 the app no longer holds it. Each engine has its own `Files` and views.
@@ -305,13 +316,14 @@ Polling and stalled reads follow the same rules as `DirectoryModel`.
 The hook checks C++ formatting and shell scripts in resource-limited Podman.
 All builds and tests run in the assigned VM, not the development host.
 For `-DFIO_MOUNT_TESTS=ON`, prepare the FAT image with guest sudo:
-`bash src/tests/mounts.sh up`. Set `FIO_TEST_FAT_ROOT="$PWD/test-mounts/fat"`
+`FIO_TEST_WORKSPACE="$PWD" bash src/tests/mounts.sh up`. Set `FIO_TEST_FAT_ROOT="$PWD/test-mounts/fat"`
 for `ctest`, then always run `bash src/tests/mounts.sh down` with guest sudo,
-including after failure. `tests/test_mount_setup.sh` tests partial setup cleanup.
+including after failure, passing `FIO_TEST_WORKSPACE` to both `up` and `down`.
+The scripts refuse an unset workspace. `tests/test_mount_setup.sh` tests partial setup cleanup.
 The `consumer` test uses the example's actual list over 20,000 changing files.
 The `install` test builds a separate QML app, hides the build-tree module,
 then checks installed imports, ELF dependencies and the live process's libraries.
-The four file-manager operations, thumbnails and drive management are not included yet.
+Rename, trash, delete, thumbnails and drive management are not included yet.
 
 ## License
 

@@ -11,7 +11,10 @@ DirectoryServices::DirectoryServices(QObject *parent, ReadPool::Clock clock,
     : QObject(parent), mounts(std::make_shared<MountTable>(nullptr, std::move(source))),
       reads(clock ? new ReadPool(std::move(clock), limits, this) : new ReadPool(this)),
       changes(new ChangePool(this)), projections(new ProjectionWorker(this, std::move(calculate))),
-      hub(std::make_shared<WatchHub>()) {}
+      hub(std::make_shared<WatchHub>()), models(new ModelRegistry(this)) {
+    changes->setCompletion(
+        [this](const auto &touched, auto done) { models->recheck(touched, std::move(done)); });
+}
 
 DirectoryServices *DirectoryServices::instance() {
     auto app = QCoreApplication::instance();

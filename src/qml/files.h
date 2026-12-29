@@ -40,6 +40,8 @@ public:
                                                 const QVariantMap &options = {},
                                                 QObject *owner = nullptr);
     Q_INVOKABLE Fio::FileOperation *makePath(const QVariant &path, QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *makeFolder(const QVariant &parent, const QString &name,
+                                               QObject *owner = nullptr);
 signals:
     void runningChanged();
     void finished(Fio::FileOperation *operation, const QVariantMap &result);

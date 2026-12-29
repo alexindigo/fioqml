@@ -33,6 +33,12 @@ struct ChangePool::State {
     std::deque<std::shared_ptr<Job>> queued;
     std::vector<std::shared_ptr<Job>> working;
 };
+struct ChangePool::Ending {
+    std::shared_ptr<Task> task;
+    ChangeResult change;
+    ~Ending() { task->finish(std::move(change.result)); }
+    void finish() { task->finish(change.result); }
+};
 
 qint64 ChangePool::steadyNow() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -138,12 +144,26 @@ void ChangePool::progress(const std::shared_ptr<State> &state, const std::shared
     notify(state);
 }
 void ChangePool::run(const std::shared_ptr<State> &state, const std::shared_ptr<Job> &job) {
-    auto result = job->work([state, job] { progress(state, job); });
-    job->task->finish(std::move(result));
+    auto ending = std::make_shared<Ending>();
+    ending->task = job->task;
+    ending->change = job->work([state, job] { progress(state, job); });
+    if (ending->change.touched.isEmpty())
+        ending->finish();
     std::lock_guard lock(state->mutex);
     std::erase(state->working, job);
     schedule(state);
     notify(state);
+    // The queue is free now; model delivery never occupies a worker slot.
+    if (auto owner = state->owner; owner && !ending->change.touched.isEmpty())
+        QMetaObject::invokeMethod(
+            owner, [owner, ending] { owner->complete(ending); }, Qt::QueuedConnection);
+}
+void ChangePool::setCompletion(Completion completion) { m_completion = std::move(completion); }
+void ChangePool::complete(const std::shared_ptr<Ending> &ending) {
+    if (m_completion && !ending->change.touched.isEmpty())
+        m_completion(ending->change.touched, [ending] { ending->finish(); });
+    else
+        ending->finish();
 }
 void ChangePool::poll() {
     std::lock_guard lock(m_state->mutex);

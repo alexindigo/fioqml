@@ -17,8 +17,10 @@ struct WriteRequest {
 };
 WriteRequest writeRequest(const QVariant &path, const QVariant &data, const QVariantMap &options);
 QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task> &task,
-                        const ChangePool::Progress &progress = {});
+                        const ChangePool::Progress &progress = {},
+                        QList<FolderChange> *touched = nullptr);
 QVariantMap makePath(const Location &path, const std::shared_ptr<Task> &task,
-                     const ChangePool::Progress &progress = {});
+                     const ChangePool::Progress &progress = {},
+                     QList<FolderChange> *touched = nullptr);
 
 } // namespace Fio

@@ -6,6 +6,7 @@
 #include "io/query.h"
 #include "io/reading.h"
 #include "io/writing.h"
+#include "operations/makefolder.h"
 #include <QQmlEngine>
 
 namespace Fio {
@@ -70,7 +71,11 @@ FileOperation *Files::writeAtomic(const QVariant &path, const QVariant &data,
     const auto task = std::make_shared<Task>(Task::Kind::Change);
     return change(
         request.path,
-        [request, task](const auto &progress) { return Fio::writeAtomic(request, task, progress); },
+        [request, task](const auto &progress) {
+            ChangeResult change;
+            change.result = Fio::writeAtomic(request, task, progress, &change.touched);
+            return change;
+        },
         task, owner);
 }
 
@@ -79,7 +84,24 @@ FileOperation *Files::makePath(const QVariant &path, QObject *owner) {
     const auto task = std::make_shared<Task>(Task::Kind::Change);
     return change(
         location,
-        [location, task](const auto &progress) { return Fio::makePath(location, task, progress); },
+        [location, task](const auto &progress) {
+            ChangeResult change;
+            change.result = Fio::makePath(location, task, progress, &change.touched);
+            return change;
+        },
+        task, owner);
+}
+
+FileOperation *Files::makeFolder(const QVariant &parent, const QString &name, QObject *owner) {
+    const auto path = itemLocation(parent).child(name);
+    const auto task = std::make_shared<Task>(Task::Kind::Change);
+    const auto mounts = m_services->mounts;
+    return change(
+        path,
+        [path, task, mounts](const auto &progress) {
+            mounts->waitUntilLoaded();
+            return Fio::makeFolder(path, *mounts->snapshot(), task, progress);
+        },
         task, owner);
 }
 

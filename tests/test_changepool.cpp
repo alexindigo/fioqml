@@ -37,6 +37,51 @@ static QVariantMap answerChange(const ChangePool::Progress &) { return operation
 class ChangePoolTest : public QObject {
     Q_OBJECT
 private slots:
+    void completionWaitDoesNotHoldFolderQueue() {
+        ChangePool pool;
+        std::function<void()> applied;
+        pool.setCompletion([&](const auto &changes, auto done) {
+            QCOMPARE(QThread::currentThread(), thread());
+            QCOMPARE(changes.size(), 1);
+            applied = std::move(done);
+        });
+        auto first = changeTask();
+        pool.submit("a", first, [](auto) {
+            ChangeResult result(operationResult("done"));
+            result.touched.append({{}, {"name"}, {}});
+            return result;
+        });
+        QTRY_VERIFY(bool(applied));
+        auto second = changeTask();
+        pool.submit("a", second, answerChange);
+        QTRY_VERIFY(!second->state().running);
+        QCOMPARE(pool.threads(), 0);
+        QCOMPARE(pool.running(), 1);
+        QVERIFY(first->state().running);
+        applied();
+        QVERIFY(!first->state().running);
+        QCOMPARE(pool.running(), 0);
+        applied();
+        QCOMPARE(pool.running(), 0);
+        applied = {};
+        QTRY_VERIFY(!pool.findChild<QTimer *>()->isActive());
+    }
+    void queuedCompletionSettlesWhenPoolGoes() {
+        auto pool = std::make_unique<ChangePool>();
+        auto task = changeTask();
+        pool->submit("a", task, [](auto) {
+            ChangeResult result(operationResult("done"));
+            result.touched.append({{}, {"name"}, {}});
+            return result;
+        });
+        // Do not dispatch the queued completion before destroying its receiver.
+        while (pool->threads())
+            std::this_thread::yield();
+        QVERIFY(task->state().running);
+        pool.reset();
+        QVERIFY(!task->state().running);
+        QCOMPARE(task->state().result.value("status").toString(), "done");
+    }
     void idleAndStuckDoNotRunTimer() {
         auto now = std::make_shared<std::atomic<qint64>>(0);
         ChangePool pool([now] { return now->load(); }, {});

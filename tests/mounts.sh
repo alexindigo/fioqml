@@ -9,9 +9,11 @@ fail() {
 
 workspace_path() {
     local script workspace
+    [[ -n ${FIO_TEST_WORKSPACE-} ]] || fail "FIO_TEST_WORKSPACE is required"
     script=$(realpath -- "$0")
-    workspace=$(realpath -- "$(dirname -- "$script")/../..")
-    [[ $workspace == /home/tester/work/fioqml ]] || fail "Not the assigned guest workspace"
+    workspace=$(realpath -- "$FIO_TEST_WORKSPACE")
+    [[ $workspace != / && $workspace == /* &&
+        $script == "$workspace/src/tests/mounts.sh" ]] || fail "Not the assigned guest workspace"
     [[ $(id -u) == 0 ]] || fail "Guest sudo is required"
     printf '%s\n' "$workspace"
 }

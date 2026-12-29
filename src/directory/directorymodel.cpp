@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "directorymodel.h"
 #include "watchsupport.h"
+#include "core/place.h"
 #include <QPointer>
 #include <algorithm>
 #include <utility>
@@ -11,11 +12,56 @@ DirectoryModel::DirectoryModel(QObject *parent)
     : DirectoryModel(DirectoryServices::instance(), parent) {}
 
 DirectoryModel::DirectoryModel(DirectoryServices *services, QObject *parent)
-    : Kio::ModelNotifications(parent), m_services(services) {
+    : Kio::ModelNotifications(parent), m_services(services), m_registry(services->models) {
     connect(services->mounts.get(), &MountTable::changed, this, &DirectoryModel::mountsChanged);
+    services->models->add(this);
 }
 
-DirectoryModel::~DirectoryModel() { dropWatches(); }
+DirectoryModel::~DirectoryModel() {
+    if (m_registry)
+        m_registry->remove(this);
+    completeRechecks(true);
+    dropWatches();
+}
+
+bool DirectoryModel::showsFolder(const EntryFacts &folder) const {
+    return m_loadedPath.valid() && m_folderFacts && sameFile(*m_folderFacts, folder);
+}
+
+void DirectoryModel::recheck(QSet<QByteArray> names, std::function<void()> done) {
+    if (!m_loadedPath.valid() || names.isEmpty()) {
+        done();
+        return;
+    }
+    m_rechecks.append({0, std::move(names), std::move(done)});
+    dispatchRechecks();
+}
+
+void DirectoryModel::dispatchRechecks() {
+    if (m_scanRunning || !m_loadedPath.valid())
+        return;
+    QSet<QByteArray> names;
+    for (auto &check : m_rechecks)
+        if (!check.scan) {
+            check.scan = m_scan + 1;
+            names.unite(check.names);
+        }
+    if (!names.isEmpty())
+        requestNamed(std::move(names));
+}
+
+void DirectoryModel::completeRechecks(bool all) {
+    QList<std::function<void()>> callbacks;
+    for (auto it = m_rechecks.begin(); it != m_rechecks.end();)
+        if (all || (it->scan && it->scan <= m_scan)) {
+            callbacks.append(std::move(it->done));
+            it = m_rechecks.erase(it);
+        } else {
+            ++it;
+        }
+    for (const auto &callback : callbacks)
+        callback();
+}
 
 int DirectoryModel::rowCount(const QModelIndex &parent) const {
     return parent.isValid() ? 0 : int(m_rows.size());
@@ -351,6 +397,7 @@ void DirectoryModel::setPath(const QVariant &value) {
         value == effectivePath)
         return;
     ++m_visit;
+    completeRechecks(true);
     if (m_applying) {
         // Finish the current Qt begin/end pair before changing folders.
         m_pendingPath = value;
@@ -445,6 +492,7 @@ void DirectoryModel::clearListing() {
     m_hiddenCount = 0;
     m_excludedCount = 0;
     endResetModel();
+    completeRechecks(true);
     if (visit == m_visit)
         emit countsChanged();
 }
@@ -642,6 +690,8 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
 
 void DirectoryModel::finishScan() {
     m_scanRunning = false;
+    completeRechecks();
+    dispatchRechecks();
     if (std::exchange(m_refreshAgain, false))
         refresh();
     dispatchChanges();
@@ -796,6 +846,7 @@ void DirectoryModel::applyProjection(ProjectionOutput output) {
         adoptProjectionState(context, int(output.projection.hiddenCount),
                              int(output.projection.excludedCount));
         endResetModel();
+        completeRechecks(true);
         if (visit != m_visit)
             return;
     } else {

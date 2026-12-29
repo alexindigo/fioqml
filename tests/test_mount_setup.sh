@@ -25,10 +25,13 @@ check_partial_up() {
     rmdir -- "$fake"
 }
 
-workspace=$(realpath -- "$(dirname -- "$(realpath -- "$0")")/../..")
-[[ $workspace == /home/tester/work/fioqml && $(id -u) == 0 ]]
+workspace=$(realpath -- "${FIO_TEST_WORKSPACE:?FIO_TEST_WORKSPACE is required}")
+[[ $(realpath -- "$0") == "$workspace/src/tests/test_mount_setup.sh" && $(id -u) == 0 ]]
 [[ ${TMPDIR-} == "$workspace/"* && $TMPDIR != "$workspace/" ]]
 script=$workspace/src/tests/mounts.sh
+if env -u FIO_TEST_WORKSPACE "$script" up; then
+    exit 1
+fi
 check_down
 check_down
 check_partial_up mkfs.vfat

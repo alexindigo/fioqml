@@ -109,13 +109,18 @@ struct LockFile {
 };
 
 LockFile lockFile(const Location &path, const std::shared_ptr<Task> &task,
-                  const ChangePool::Progress &progress) {
+                  const ChangePool::Progress &progress, QList<FolderChange> *touched) {
     LockFile result;
     if (!path.valid())
         return result;
     auto place = changeStep(progress, [&] { return Place::open(path); });
     if (!place.valid()) {
         result.error = place.error;
+        return result;
+    }
+    if (!changeStep(progress,
+                    [&] { return recordChange(touched, place.folder.get(), place.name); })) {
+        result.error = errno;
         return result;
     }
     result.file = Descriptor(changeStep(progress, [&] {
@@ -307,12 +312,12 @@ WriteRequest writeRequest(const QVariant &path, const QVariant &data, const QVar
 }
 
 QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task> &task,
-                        const ChangePool::Progress &progress) {
+                        const ChangePool::Progress &progress, QList<FolderChange> *touched) {
     if (!request.valid)
         return writeFailure(request.path, "invalid");
     if (task->cancelled())
         return operationResult("cancelled");
-    auto lock = lockFile(request.lock, task, progress);
+    auto lock = lockFile(request.lock, task, progress, touched);
     if (lock.cancelled)
         return operationResult("cancelled");
     if (lock.error)
@@ -327,12 +332,18 @@ QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task>
         return writeFailure(request.path, "not-a-file");
     if (!revisionMatches(before, request))
         return writeFailure(request.path, "changed");
+    if (!changeStep(progress,
+                    [&] { return recordChange(touched, target.folder.get(), target.name); }))
+        return writeFailure(request.path, fileErrorCode(errno));
     const auto name = changeStep(progress, temporaryName);
     if (!name)
         return writeFailure(request.path, fileErrorCode(errno));
     auto temporary = changeStep(progress, [&] { return namedPlace(target, *name); });
     if (!temporary.valid())
         return writeFailure(request.path, fileErrorCode(temporary.error));
+    if (!changeStep(progress,
+                    [&] { return recordChange(touched, target.folder.get(), temporary.name); }))
+        return writeFailure(request.path, fileErrorCode(errno));
     Descriptor file(changeStep(progress, [&] {
         return Sys::createAt(temporary.folder.get(), temporary.name,
                              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -433,7 +444,7 @@ QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task>
 }
 
 QVariantMap makePath(const Location &path, const std::shared_ptr<Task> &task,
-                     const ChangePool::Progress &progress) {
+                     const ChangePool::Progress &progress, QList<FolderChange> *touched) {
     if (!path.valid())
         return writeFailure(path, "invalid");
     Descriptor folder(
@@ -451,6 +462,8 @@ QVariantMap makePath(const Location &path, const std::shared_ptr<Task> &task,
         }));
         if (next.get() < 0) {
             if (errno != ENOENT)
+                return writeFailure(path, fileErrorCode(errno));
+            if (!changeStep(progress, [&] { return recordChange(touched, folder.get(), name); }))
                 return writeFailure(path, fileErrorCode(errno));
             const auto made = changeStep(
                 progress, [&] { return Sys::makeDirectoryAt(folder.get(), name, 0777); });

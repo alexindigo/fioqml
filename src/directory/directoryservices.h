@@ -6,6 +6,7 @@
 #include "io/changepool.h"
 #include "projectionworker.h"
 #include "pathstamp.h"
+#include "modelregistry.h"
 
 namespace Fio {
 
@@ -23,6 +24,7 @@ public:
     ChangePool *changes;
     ProjectionWorker *projections;
     std::shared_ptr<WatchHub> hub;
+    ModelRegistry *models;
     int gatherInterval = 100;
     int pollInterval = 5000;
     std::function<PathStamp(const Location &, const MountTable::Entries &, WatchHub &,

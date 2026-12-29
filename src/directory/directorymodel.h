@@ -4,6 +4,7 @@
 #include "directoryservices.h"
 #include "kio_modelnotifications.h"
 #include "scan.h"
+#include <QPointer>
 #include <QTimer>
 
 namespace Fio {
@@ -95,6 +96,8 @@ public:
     // Internal event entry points, also used by the operation and watcher layers.
     void refreshLoaded();
     void applyEntryRenamed(const Entry &oldEntry, const Entry &newEntry);
+    bool showsFolder(const EntryFacts &folder) const;
+    void recheck(QSet<QByteArray> names, std::function<void()> done);
 
 signals:
     void pathChanged();
@@ -117,6 +120,8 @@ private:
     void scanFailed(Location path, bool refresh, ScanError error);
     void applyScanFailure(Location path, bool refresh, ScanError error);
     void finishScan();
+    void dispatchRechecks();
+    void completeRechecks(bool all = false);
     std::shared_ptr<FolderWatch> createWatches();
     void receiveWatch(const std::weak_ptr<FolderWatch> &owner, WatchHub::Change change, bool chain);
     void gatherChanges(WatchHub::Change change);
@@ -153,6 +158,13 @@ private:
     static QList<Entry> preservePendingFacts(QList<Entry> entries, const QList<Entry> &known);
 
     DirectoryServices *m_services;
+    QPointer<ModelRegistry> m_registry;
+    struct Recheck {
+        quint64 scan = 0;
+        QSet<QByteArray> names;
+        std::function<void()> done;
+    };
+    QList<Recheck> m_rechecks;
     QVariant m_path = QString();
     Location m_requested;
     Location m_loadedPath;

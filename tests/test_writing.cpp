@@ -169,7 +169,8 @@ static WriteRun runWrite(WriteFixture &fixture, int selected = -1,
                 return EINVAL;
             return 0;
         });
-        result.result = writeAtomic(fixture.request, startedChange());
+        QList<FolderChange> touched;
+        result.result = writeAtomic(fixture.request, startedChange(), {}, &touched);
     });
     worker.join();
     for (int fd : unclosed)
