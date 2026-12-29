@@ -20,6 +20,8 @@ qt_add_qml_module(fioqml URI Fio VERSION 1.0
     NO_PLUGIN_OPTIONAL
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml/Fio"
     SOURCES src/core/location.h src/core/location.cpp src/qml/files.h src/qml/files.cpp)
+target_sources(fioqml PRIVATE
+    src/core/sys.h src/core/sys.cpp src/core/mounttable.h src/core/mounttable.cpp)
 target_link_libraries(fioqml PUBLIC Qt6::Core Qt6::Qml)
 target_include_directories(fioqml PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
@@ -28,6 +30,7 @@ target_compile_options(fioqml PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fioqml PROPERTIES VERSION "${PROJECT_VERSION}" SOVERSION 0)
 
 if(BUILD_TESTING)
+    target_compile_definitions(fioqml PRIVATE FIO_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
     add_subdirectory(tests)
 endif()
