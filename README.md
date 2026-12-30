@@ -1,7 +1,7 @@
 # fioqml
 
 A Linux QML module for live directory listings, path watching, file facts, reads and file operations.
-No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
+No UI, KDE, Widgets or Quickshell dependency.
 Requires C++20 and Qt 6.8 Core and Qml; tested with Qt 6.8.2 on Debian 13.
 The example and consumer tests also need Quick and Quick Controls 2.
 Tests need Qt Test, libfuse3, FUSE mount access, `unshare` with user namespaces, binutils and Ninja.
