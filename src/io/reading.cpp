@@ -210,16 +210,22 @@ QVariantMap readFile(const ReadRequest &request, const std::shared_ptr<Task> &ta
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (task->cancelled())
             return operationResult("cancelled");
-        Descriptor file(observed(progress, [&] {
-            return Sys::open(request.path.bytes(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        }));
-        if (file.get() < 0)
+        // Opening a device can already act on it, so look at the item before opening it.
+        const Descriptor item(observed(
+            progress, [&] { return Sys::open(request.path.bytes(), O_PATH | O_CLOEXEC); }));
+        if (item.get() < 0)
             return readFailure(request, fileErrorCode(errno));
-        const auto before = openedFacts(file.get(), progress);
+        const auto before = openedFacts(item.get(), progress);
         if (!before)
             return readFailure(request, fileErrorCode(errno));
         if ((before->stx_mode & S_IFMT) != S_IFREG)
             return readFailure(request, "not-a-file");
+        const Descriptor file(observed(progress, [&] {
+            return Sys::open("/proc/self/fd/" + QByteArray::number(item.get()),
+                             O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        }));
+        if (file.get() < 0)
+            return readFailure(request, fileErrorCode(errno));
         const auto revision = Revision::fromStat(*before);
         bool pastEnd = false;
         if (!observed(progress,

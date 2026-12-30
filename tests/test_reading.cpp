@@ -262,6 +262,29 @@ private slots:
         QCOMPARE(changed.value("data").toByteArray(), "revised target");
     }
 
+    void onlyFilesAreOpenedForReading() {
+        QTemporaryDir folder;
+        const Location base(folder.path());
+        const auto file = base.child("file"), link = base.child("link");
+        QVERIFY(writeBytes(file, "bytes"));
+        QCOMPARE(::symlink("/dev/null", link.bytes().constData()), 0);
+        QCOMPARE(::mkfifo(base.child("pipe").bytes().constData(), 0600), 0);
+        for (const auto &path : {Location("/dev/null"), link, base.child("pipe"), base, file}) {
+            int opened = 0;
+            const auto result = worker([&] {
+                Sys::ScopedHook hook([&](const auto &call, auto phase) {
+                    if (phase == Sys::Phase::Before && call.kind == Sys::CallKind::Open)
+                        opened += !(call.flags & O_PATH);
+                    return 0;
+                });
+                return readFile(readRequest(QVariant::fromValue(path), 0, 4096, false),
+                                std::make_shared<Task>());
+            });
+            QCOMPARE(result.value("code").toString(), path == file ? "" : "not-a-file");
+            QCOMPARE(opened, path == file ? 1 : 0);
+        }
+    }
+
     void filesThatSaySizeZero() {
         const Location path("/proc/self/mountinfo");
         QFile file(path.text());
@@ -353,7 +376,7 @@ private slots:
             return readFile(readRequest(QVariant::fromValue(file), 0, 4096, false),
                             std::make_shared<Task>());
         });
-        QCOMPARE(opens, 2);
+        QCOMPARE(opens, 4);
         QCOMPARE(stats, 4);
         QCOMPARE(result.value("status").toString(), twice ? "failed" : "done");
         if (twice)
@@ -420,7 +443,7 @@ private slots:
             return result;
         });
         QCOMPARE(interrupted.value("data").toByteArray(), "bytes");
-        QCOMPARE(interrupted.value("reports").toInt(), 5);
+        QCOMPARE(interrupted.value("reports").toInt(), 6);
     }
 
     void cancelBetweenPieces() {
