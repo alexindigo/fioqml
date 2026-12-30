@@ -73,7 +73,7 @@ Reconciled reconcile(const Place &oldPlace, const Place &newPlace, const EntryFa
     const int oldError = old ? 0 : errno;
     const auto next = identity(newPlace);
     const int newError = next ? 0 : errno;
-    if ((oldError && oldError != ENOENT) || (newError && newError != ENOENT))
+    if ((oldError && !nameAbsent(oldError)) || (newError && !nameAbsent(newError)))
         return Reconciled::Unknown;
     const bool atOld = old && sameFile(*old, item);
     const bool atNew = next && sameFile(*next, item);

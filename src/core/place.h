@@ -36,6 +36,8 @@ Location appendName(const Location &parent, const QByteArray &name);
 Location descriptorLocation(int fd);
 std::optional<struct statx> freshFacts(int fd, const QByteArray &name, int flags, unsigned mask);
 std::optional<EntryFacts> identity(const Place &place);
+// After a failed look for a name in an open folder: no entry of that name is there.
+bool nameAbsent(int error);
 bool sameFile(const EntryFacts &left, const EntryFacts &right);
 bool unchanged(const EntryFacts &left, const EntryFacts &right);
 std::optional<QByteArray> temporaryName();
