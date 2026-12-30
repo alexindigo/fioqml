@@ -132,7 +132,9 @@ struct TrashFixture {
         }
         if (scenario) {
             if (!QDir().mkpath(QFile::decodeName(files)) ||
-                !QDir().mkpath(QFile::decodeName(info)) || !put(files + "/guard", "guard bytes") ||
+                !QDir().mkpath(QFile::decodeName(info)) || ::chmod(trash.constData(), 0700) ||
+                ::chmod(files.constData(), 0700) || ::chmod(info.constData(), 0700) ||
+                !put(files + "/guard", "guard bytes") ||
                 !put(info + "/guard.trashinfo", "guard record"))
                 qFatal("Cannot create guard trash");
         }

@@ -2,9 +2,9 @@
 
 A Linux QML module for live directory listings, path watching, file facts, reads and file operations.
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
-Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
+Requires C++20 and Qt 6.8 Core and Qml; tested with Qt 6.8.2 on Debian 13.
 The example and consumer tests also need Quick and Quick Controls 2.
-Tests need Qt Test, libfuse3, FUSE mount access, binutils and Ninja.
+Tests need Qt Test, libfuse3, FUSE mount access, `unshare` with user namespaces, binutils and Ninja.
 Mount tests also need dosfstools, btrfs-progs, nfs-utils, gio, gvfs, D-Bus and guest sudo.
 
 ## Build and install
@@ -70,6 +70,12 @@ ListView {
 | 18 | `foldersOnly` | Omit non-folders; `false` |
 | 19 | `sortBy` | `Name` (default), `Size`, `Type` (extension), `Modified` |
 | 20 | `descending` | Reverse within folders/files; `false` |
+| 21 | `arranging` (read-only) | Rows for the newest settings or entries are still being prepared |
+
+Filters and sorting are applied in the background. `arranging` is true before a
+setter that changes something returns; with no folder loaded, a setter doesn't
+make it true. `status === DirectoryModel.Ready &&
+!arranging` means rows, counts and `indexOf` show what was asked for.
 
 Folders sort first, even descending, and pass `typeFilter`.
 An empty rule list accepts everything; non-empty lists accept any matching rule.
@@ -90,9 +96,13 @@ Equal size/type/date sorts fall back to that name order.
 | 8 | `size` | Bytes, or `undefined` when unavailable |
 | 9 | `modified` | Date, invalid when unavailable |
 | 10 | `mimeType` | MIME name from the filename |
+| 11 | `kind` | `file`, `folder`, `link` or `other` (socket, pipe, device), as in `stat` |
+| 12 | `targetKind` | What a link leads to, same values; empty for a broken link and anything else |
 
 For links, folder/size/date describe the target; identity is the link itself.
-Broken links have no target facts. Unanswered mounts/links appear without facts
+Broken links have no target facts. `kind` and `targetKind` are empty until known;
+a mount that hasn't answered is a `folder`. Where either is `other`, the entry is
+or leads to a special file. Unanswered mounts/links appear without facts
 until they arrive; later refreshes retain known facts while waiting.
 
 | # | Function | Result |
@@ -109,7 +119,8 @@ until they arrive; later refreshes retain known facts while waiting.
 | 4 | `settingsChanged()` | A filter or sort setting changed |
 | 5 | `watchChanged()` | `watch` changed |
 | 6 | `refreshed()` | A successful refresh has been applied |
-| 7 | `entryRenamed(oldEntry, newEntry)` | Library rename applied, after rows change and before `finished`, even when filtered out |
+| 7 | `arrangingChanged()` | `arranging` changed; false comes after the signals of the last change |
+| 8 | `entryRenamed(oldEntry, newEntry)` | Library rename applied, after rows change and before `finished`, even when filtered out |
 
 Navigating keeps the old rows until the new folder opens. A failed navigation
 keeps the old folder watched; setting `path` back restores `Ready` immediately.
@@ -158,7 +169,7 @@ DirectoryModel {
 | 10 | `makeFolder(parent, name, owner)` | Create exactly one folder without replacing; fresh `entry` and per-item result |
 | 11 | `rename(entry, newName, owner)` | Rename in the same folder without replacing; `entry` and per-item result |
 | 12 | `trash(entries, owner)` | Move confirmed entries to Freedesktop trash, without copying or replacing |
-| 13 | `remove(entries, owner)` | Permanently delete confirmed entries; no confirmation UI or undo |
+| 13 | `remove(entries, options, owner)` | Permanently delete confirmed entries; no confirmation UI or undo |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
@@ -321,11 +332,17 @@ trash removes a row and never emits `entryRenamed`.
 `remove` takes the same nonempty entry batch, never paths. Every entry is
 checked for the confirmed identity and change time before anything is
 deleted; one failed check leaves the entire batch untouched. Each turn
-checks again. A later change skips just that entry.
+checks again. A later change skips just that entry. On kernels before 6.13 an
+edit within a few milliseconds of confirming can go unnoticed.
 
 Links themselves are removed, never their targets. Folders are walked
 iteratively without following links or entering another mount. Selected
 mounts stop the whole batch; descendant mounts stay and are reported.
+With `options.refuseMounts: true`, a mount anywhere inside a selected folder
+also leaves the whole batch untouched and that folder says `mounted`, or
+`unavailable` when the mounts can't be read. The check is repeated at each
+folder's turn and then skips only that folder. A mount appearing later still
+stays. A value that isn't a boolean is `invalid`.
 Folder deletion requires Linux openat2 safety flags, with no fallback.
 Nested btrfs subvolumes are folders, not mounts. Permissions are never
 changed to make deletion work.

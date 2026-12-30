@@ -112,6 +112,10 @@ QByteArray pathErrorCode(int error) {
         return "unavailable";
     }
 }
+QVariant unbox(const QVariant &value) {
+    return value.metaType() == QMetaType::fromType<QJSValue>() ? value.value<QJSValue>().toVariant()
+                                                               : value;
+}
 Location itemLocation(const QVariant &value) {
     if (value.metaType() == QMetaType::fromType<QJSValue>())
         return itemLocation(value.value<QJSValue>().toVariant());

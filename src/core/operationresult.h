@@ -14,6 +14,8 @@ QVariantMap unstartedItemsResult(const QList<Location> &paths, const QString &st
                                  const QByteArray &code);
 QByteArray fileErrorCode(int error);
 QByteArray pathErrorCode(int error);
+// QML can pass a value still wrapped for JavaScript.
+QVariant unbox(const QVariant &value);
 Location itemLocation(const QVariant &value);
 QVariantList itemList(const QVariant &value);
 

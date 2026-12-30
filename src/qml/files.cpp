@@ -151,7 +151,8 @@ FileOperation *Files::trash(const QVariant &value, QObject *owner) {
     return operation;
 }
 
-FileOperation *Files::remove(const QVariant &value, QObject *owner) {
+FileOperation *Files::remove(const QVariant &value, const QVariantMap &options, QObject *owner) {
+    const auto checked = removeOptions(options);
     const auto entries = entryBatch(value);
     const auto paths = batchLocations(entries);
     const auto task = std::make_shared<Task>(Task::Kind::Change);
@@ -161,7 +162,9 @@ FileOperation *Files::remove(const QVariant &value, QObject *owner) {
     auto operation = view(task, owner);
     m_services->changes->submitFolders(
         batchFolders(entries), task,
-        [entries, task](const auto &progress) { return removeEntries(entries, task, progress); },
+        [entries, task, checked](const auto &progress) {
+            return removeEntries(entries, task, progress, checked);
+        },
         paths.isEmpty() ? Location() : paths.first());
     return operation;
 }

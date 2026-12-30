@@ -45,7 +45,8 @@ public:
     Q_INVOKABLE Fio::FileOperation *rename(const Fio::Entry &entry, const QString &newName,
                                            QObject *owner = nullptr);
     Q_INVOKABLE Fio::FileOperation *trash(const QVariant &entries, QObject *owner = nullptr);
-    Q_INVOKABLE Fio::FileOperation *remove(const QVariant &entries, QObject *owner = nullptr);
+    Q_INVOKABLE Fio::FileOperation *remove(const QVariant &entries, const QVariantMap &options = {},
+                                           QObject *owner = nullptr);
 signals:
     void runningChanged();
     void finished(Fio::FileOperation *operation, const QVariantMap &result);

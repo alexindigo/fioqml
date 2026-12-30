@@ -9,11 +9,14 @@
 #include <QtTest>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <future>
 #include <limits>
 #include <mutex>
 #include <random>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 
@@ -48,6 +51,25 @@ struct Fixture {
     QString path(const QString &name = {}) const {
         return name.isEmpty() ? folder.path() : folder.filePath(name);
     }
+};
+
+// Looks at a model whenever any of its signals arrives.
+class SignalWatcher : public QObject {
+    Q_OBJECT
+public:
+    SignalWatcher(QObject *model, std::function<void(const QByteArray &)> look)
+        : m_look(std::move(look)) {
+        const auto type = model->metaObject();
+        const auto seen = metaObject()->method(metaObject()->indexOfSlot("seen()"));
+        for (int i = QObject::staticMetaObject.methodCount(); i < type->methodCount(); ++i)
+            if (type->method(i).methodType() == QMetaMethod::Signal)
+                connect(model, type->method(i), this, seen);
+    }
+public slots:
+    void seen() { m_look(sender()->metaObject()->method(senderSignalIndex()).name()); }
+
+private:
+    std::function<void(const QByteArray &)> m_look;
 };
 
 struct ProjectionGate {
@@ -1624,6 +1646,52 @@ private slots:
         QCOMPARE(reset.count(), 1);
     }
 
+    void kindsEqualStat() {
+        Fixture f;
+        const auto at = [&](const QByteArray &name) {
+            return QFile::encodeName(f.path()) + "/" + name;
+        };
+        const int listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const auto closeSocket = qScopeGuard([&] { ::close(listener); });
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const auto socketPath = at("socket");
+        QVERIFY(size_t(socketPath.size()) < sizeof(address.sun_path));
+        std::memcpy(address.sun_path, socketPath.constData(), size_t(socketPath.size()));
+        QVERIFY(writeFile(f.path("file")));
+        QCOMPARE(::mkdir(at("folder").constData(), 0700), 0);
+        QCOMPARE(::mkfifo(at("fifo").constData(), 0600), 0);
+        QCOMPARE(::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+        QMap<QString, QStringList> expected{{"file", {"file", ""}},
+                                            {"folder", {"folder", ""}},
+                                            {"fifo", {"other", ""}},
+                                            {"socket", {"other", ""}},
+                                            {"to-absent", {"link", ""}}};
+        for (const QByteArray name : {"file", "folder", "fifo", "socket", "absent"}) {
+            QCOMPARE(::symlink(name.constData(), at("to-" + name).constData()), 0);
+            if (name != "absent")
+                expected["to-" + name] = {"link", expected[name].first()};
+        }
+        f.model.setPath(f.path());
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QCOMPARE(f.model.count(), expected.size());
+        Files files(&f.services, nullptr);
+        for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+            const auto row = f.model.index(f.model.indexOf(f.path(it.key())));
+            const auto entry = row.data(DirectoryModel::EntryRole).value<Entry>();
+            const std::unique_ptr<FileOperation> stat(files.stat(f.path(it.key())));
+            QTRY_VERIFY(!stat->running());
+            const auto facts = stat->result().value("items").toList().value(0).toMap();
+            QCOMPARE(
+                (QStringList{facts.value("kind").toString(), facts.value("targetKind").toString()}),
+                it.value());
+            QCOMPARE((QStringList{row.data(DirectoryModel::KindRole).toString(),
+                                  row.data(DirectoryModel::TargetKindRole).toString()}),
+                     it.value());
+            QCOMPARE((QStringList{entry.kind(), entry.targetKind()}), it.value());
+        }
+    }
+
     void settingsRolesAndIndex() {
         Fixture f;
         QVERIFY(writeFile(f.path("item2.txt")));
@@ -1640,7 +1708,7 @@ private slots:
         QVERIFY(!f.model.data({}, DirectoryModel::NameRole).isValid());
         QCOMPARE(f.model.rowCount(f.model.index(0)), 0);
         const auto roles = f.model.get(1).toMap();
-        QCOMPARE(roles.size(), 10);
+        QCOMPARE(roles.size(), 12);
         QCOMPARE(roles.value("mimeType").toString(), "text/plain");
         QCOMPARE(roles.value("entry").value<Entry>().location(), Location(f.path("item2.txt")));
         QCOMPARE(roles.value("path").value<Location>(), Location(f.path("item2.txt")));
@@ -1944,6 +2012,261 @@ private slots:
         QCOMPARE(Sys::uiThreadCalls(), 0);
     }
 
+    void arrangingFollowsEachSetter() {
+        Fixture f;
+        QVERIFY(writeFile(f.path("one")));
+        QVERIFY(!f.model.arranging());
+        f.model.setPrefix("on");
+        QVERIFY(!f.model.arranging());
+        f.model.setPath(f.path());
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!f.model.arranging());
+        const QList<std::function<void()>> setters{
+            [&] { f.model.setShowHidden(true); },
+            [&] { f.model.setQueries({"o"}); },
+            [&] { f.model.setPrefix("o"); },
+            [&] { f.model.setTypeFilter({QVariantMap{{"glob", "o*"}}}); },
+            [&] { f.model.setFoldersOnly(true); },
+            [&] { f.model.setSortBy(DirectoryModel::Size); },
+            [&] { f.model.setDescending(true); }};
+        QList<bool> announced;
+        connect(&f.model, &DirectoryModel::arrangingChanged, this,
+                [&] { announced.append(f.model.arranging()); });
+        bool during = false;
+        connect(&f.model, &DirectoryModel::settingsChanged, this,
+                [&] { during = f.model.arranging(); });
+        for (const auto &set : setters) {
+            announced.clear();
+            during = false;
+            set();
+            QVERIFY(during);
+            QVERIFY(f.model.arranging());
+            QTRY_VERIFY(!f.model.arranging());
+            set();
+            QVERIFY(!f.model.arranging());
+            QCOMPARE(announced, (QList<bool>{true, false}));
+        }
+    }
+
+    void arrangingEndsOnceWithTheLastSettings() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        for (const auto &name : {"one", "two", "two-more", ".two"})
+            QVERIFY(writeFile(folder.filePath(name)));
+        auto gate = std::make_shared<StepGate>();
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        ReleaseSteps release{gate};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!model.arranging());
+        QList<bool> announced;
+        QList<QString> shown;
+        QList<int> numbers;
+        connect(&model, &DirectoryModel::arrangingChanged, this, [&] {
+            announced.append(model.arranging());
+            shown = names(model);
+            numbers = {model.count(), model.hiddenCount(), model.excludedCount(),
+                       model.indexOf(folder.filePath("two-more")),
+                       model.indexOf(folder.filePath("one"))};
+        });
+        model.setQueries({"one"});
+        QTRY_COMPARE(gate->entered.load(), 2);
+        model.setQueries({"two"});
+        model.setDescending(true);
+        gate->allow(2);
+        QTRY_COMPARE(gate->entered.load(), 3);
+        QCOMPARE(names(model), QList<QString>{"one"});
+        QVERIFY(model.arranging());
+        QCOMPARE(announced, QList<bool>{true});
+        gate->allow(3);
+        QTRY_VERIFY(!model.arranging());
+        QCOMPARE(announced, (QList<bool>{true, false}));
+        QCOMPARE(shown, (QList<QString>{"two-more", "two"}));
+        QCOMPARE(numbers, (QList<int>{2, 1, 1, 0, -1}));
+        QCOMPARE(gate->entered.load(), 3);
+    }
+
+    void filterClearedAfterNavigating_data() {
+        QTest::addColumn<bool>("ready");
+        QTest::newRow("while loading") << false;
+        QTest::newRow("once ready") << true;
+    }
+    void filterClearedAfterNavigating() {
+        QFETCH(bool, ready);
+        Fixture f;
+        QVERIFY(QDir().mkdir(f.path("first")));
+        QVERIFY(QDir().mkdir(f.path("second")));
+        QVERIFY(writeFile(f.path("second/wanted")));
+        f.model.setQueries({"absent"});
+        f.model.setPath(f.path("first"));
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!f.model.arranging());
+        const Location second(f.path("second"));
+        std::optional<int> found;
+        const auto look = [&] {
+            if (f.model.loadedPath() != second || f.model.status() != DirectoryModel::Ready)
+                return;
+            if (ready)
+                f.model.setQueries({});
+            if (!found && !f.model.arranging())
+                found = f.model.indexOf(f.path("second/wanted"));
+        };
+        connect(&f.model, &DirectoryModel::stateChanged, this, look);
+        connect(&f.model, &DirectoryModel::arrangingChanged, this, look);
+        f.model.setPath(f.path("second"));
+        if (!ready)
+            f.model.setQueries({});
+        QTRY_VERIFY(found);
+        QCOMPARE(*found, 0);
+    }
+
+    void clearingEndsArranging() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        QVERIFY(writeFile(folder.filePath("one")));
+        auto gate = std::make_shared<StepGate>();
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        ReleaseSteps release{gate};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!model.arranging());
+        QList<bool> announced;
+        connect(&model, &DirectoryModel::arrangingChanged, this,
+                [&] { announced.append(model.arranging()); });
+        model.setDescending(true);
+        QTRY_COMPARE(gate->entered.load(), 2);
+        model.setPath("");
+        QVERIFY(!model.arranging());
+        model.setDescending(false);
+        QVERIFY(!model.arranging());
+        gate->release();
+        bool drained = false;
+        services.projections->submit(this, {}, [&](auto) { drained = true; });
+        QTRY_VERIFY(drained);
+        QCOMPARE(announced, (QList<bool>{true, false}));
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!model.arranging());
+        QCOMPARE(names(model), QList<QString>{"one"});
+        QCOMPARE(announced, (QList<bool>{true, false, true, false}));
+    }
+
+    void clearedListingIsNeverReady_data() {
+        QTest::addColumn<bool>("missing");
+        QTest::addColumn<bool>("running");
+        QTest::addColumn<bool>("awayAndBack");
+        for (bool missing : {false, true})
+            for (bool running : {false, true})
+                for (bool awayAndBack : {false, true})
+                    QTest::addRow("%s%s%s", missing ? "missing" : "empty",
+                                  running ? "-running" : "", awayAndBack ? "-away-and-back" : "")
+                        << missing << running << awayAndBack;
+    }
+    void clearedListingIsNeverReady() {
+        QFETCH(bool, missing);
+        QFETCH(bool, running);
+        QFETCH(bool, awayAndBack);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        auto feed = std::make_shared<ScanFeed>();
+        ScanResult source;
+        source.folder = path;
+        source.entries = {modelEntry(path, "one")};
+        feed->set(source);
+        auto gate = std::make_shared<StepGate>();
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        useScanFeed(services, feed);
+        ReleaseSteps release{gate};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!model.arranging());
+        if (running) {
+            model.setDescending(true);
+            QTRY_COMPARE(gate->entered.load(), 2);
+        }
+        QList<QByteArray> signalsSeen, wrong;
+        SignalWatcher watcher(&model, [&](const QByteArray &signal) {
+            signalsSeen.append(signal);
+            if (!model.loadedPath().valid() && model.status() == DirectoryModel::Ready &&
+                !model.arranging())
+                wrong.append(signal);
+        });
+        if (awayAndBack)
+            connect(
+                &model, &DirectoryModel::modelReset, this,
+                [&] {
+                    model.setPath(folder.filePath("elsewhere"));
+                    model.setPath(missing ? folder.path() : QString());
+                },
+                Qt::SingleShotConnection);
+        if (missing) {
+            ScanResult failed;
+            failed.error = {"missing", path, path.parent()};
+            feed->set(failed);
+            model.refresh();
+        } else {
+            model.setPath("");
+        }
+        QTRY_COMPARE(model.status(), missing ? DirectoryModel::Error : DirectoryModel::Empty);
+        QTRY_VERIFY(!model.arranging());
+        QVERIFY(!model.loadedPath().valid());
+        QVERIFY(signalsSeen.contains("modelReset"));
+        QCOMPARE(signalsSeen.count("arrangingChanged"), running ? 1 : 0);
+        gate->release();
+        bool drained = false;
+        services.projections->submit(this, {}, [&](auto) { drained = true; });
+        QTRY_VERIFY(drained);
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCOMPARE(wrong, QList<QByteArray>());
+        QVERIFY(!model.arranging());
+    }
+
+    void setterInsideSignalKeepsArranging_data() {
+        QTest::addColumn<QByteArray>("signal");
+        for (const auto &signal : {"rowsRemoved", "countsChanged", "stateChanged", "arranged"})
+            QTest::newRow(signal) << QByteArray(signal);
+    }
+    void setterInsideSignalKeepsArranging() {
+        QFETCH(QByteArray, signal);
+        Fixture f;
+        for (const auto &name : {"one", "two", "three"})
+            QVERIFY(writeFile(f.path(name)));
+        f.model.setPath(f.path());
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!f.model.arranging());
+        QList<bool> announced;
+        QList<QString> shown;
+        connect(&f.model, &DirectoryModel::arrangingChanged, this, [&] {
+            announced.append(f.model.arranging());
+            shown = names(f.model);
+        });
+        const auto change = [&] { f.model.setPrefix("two"); };
+        if (signal == "rowsRemoved")
+            connect(&f.model, &DirectoryModel::rowsRemoved, this, change);
+        else if (signal == "countsChanged")
+            connect(&f.model, &DirectoryModel::countsChanged, this, change);
+        else if (signal == "stateChanged")
+            connect(&f.model, &DirectoryModel::stateChanged, this, change);
+        else
+            connect(&f.model, &DirectoryModel::arrangingChanged, this, [&] {
+                if (!f.model.arranging())
+                    change();
+            });
+        f.model.setPrefix("t");
+        QTRY_VERIFY(!f.model.arranging());
+        QCOMPARE(names(f.model), QList<QString>{"two"});
+        QCOMPARE(shown, QList<QString>{"two"});
+        QCOMPARE(announced, signal == "arranged" ? (QList<bool>{true, false, true, false})
+                                                 : (QList<bool>{true, false}));
+    }
+
     void sharedServicesAndQmlSurface() {
         auto first = DirectoryServices::instance();
         QCOMPARE(first, DirectoryServices::instance());
@@ -1962,6 +2285,7 @@ private slots:
         QCOMPARE(model->status(), DirectoryModel::Empty);
         QCOMPARE(model->watching(), DirectoryModel::Off);
         QVERIFY(!model->watch());
+        QVERIFY(!object->property("arranging").toBool());
         QVERIFY(model->showHidden());
         QCOMPARE(model->sortBy(), DirectoryModel::Size);
     }

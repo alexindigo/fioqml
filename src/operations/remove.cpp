@@ -35,6 +35,7 @@ struct RemoveContext {
     qsizetype index = 0;
     qint64 done = 0;
     qint64 total = -1;
+    bool refuseMounts = false;
 };
 struct RemoveOutcome {
     RemovePresence presence = RemovePresence::Present;
@@ -99,7 +100,17 @@ std::optional<EntryFacts> removeIdentity(const RemoveName &name) {
     return facts ? std::optional(Kio::entryFacts(*facts)) : std::nullopt;
 }
 
-CheckedRemove checkRemoveEntry(const Entry &entry, const EntryFacts &expected) {
+// The mounts are read anew each time, like trash does: a snapshot could miss the newest.
+QByteArray refusedMount(const Place &place, const ChangePool::Progress &progress) {
+    const auto parent = descriptorLocation(place.folder.get());
+    const auto mounts = trashMounts(progress);
+    if (!parent.valid() || !mounts)
+        return "unavailable";
+    return hasMountInside(*mounts, appendName(parent, place.name)) ? "mounted" : QByteArray();
+}
+
+CheckedRemove checkRemoveEntry(const Entry &entry, const EntryFacts &expected,
+                               const RemoveContext &context) {
     CheckedRemove result;
     result.place = Place::open(entry.location());
     if (!result.place.valid()) {
@@ -144,6 +155,8 @@ CheckedRemove checkRemoveEntry(const Entry &entry, const EntryFacts &expected) {
         result.code = fileErrorCode(errno);
     else if (*parentMount != *itemMount)
         result.code = "mounted";
+    else if (context.refuseMounts && result.own->type == S_IFDIR)
+        result.code = refusedMount(result.place, context.progress);
     return result;
 }
 
@@ -154,7 +167,7 @@ bool preflightRemove(const QList<Entry> &entries, QList<RemoveEntryState> &state
     for (qsizetype i = 0; i < entries.size(); ++i) {
         if (context.task->cancelled())
             return false;
-        const auto checked = checkRemoveEntry(entries[i], *entries[i].data()->own);
+        const auto checked = checkRemoveEntry(entries[i], *entries[i].data()->own, context);
         states[i].presence = checked.presence;
         removeFailure(states[i], entries[i].location(), checked.code);
         ready &= checked.code.isEmpty();
@@ -242,7 +255,7 @@ void updateRemovedLinks(RemoveContext &context, const EntryFacts &own,
 Descriptor openLaterLink(const RemoveContext &context, const EntryFacts &own) {
     const auto found = context.links.constFind({own.device, own.inode});
     const auto next = *std::upper_bound(found->cbegin(), found->cend(), context.index);
-    auto later = checkRemoveEntry(context.entries[next], context.expected[next]);
+    auto later = checkRemoveEntry(context.entries[next], context.expected[next], context);
     return later.code.isEmpty() ? std::move(later.item) : Descriptor();
 }
 
@@ -458,7 +471,7 @@ void removeEntry(const Entry &entry, QList<EntryFacts> &expected, QSet<qsizetype
         removeFailure(state, state.path, "changed");
         return;
     }
-    auto checked = checkRemoveEntry(entry, expected[index]);
+    auto checked = checkRemoveEntry(entry, expected[index], context);
     state.presence = checked.presence;
     if (!checked.code.isEmpty()) {
         removeFailure(state, state.path, checked.code);
@@ -494,6 +507,17 @@ QVariantMap finishRemoveBatch(const QList<RemoveEntryState> &states, bool cancel
 }
 
 } // namespace
+
+std::optional<RemoveOptions> removeOptions(const QVariantMap &options) {
+    RemoveOptions result;
+    if (options.contains("refuseMounts")) {
+        const auto refuse = unbox(options.value("refuseMounts"));
+        if (refuse.typeId() != QMetaType::Bool)
+            return {};
+        result.refuseMounts = refuse.toBool();
+    }
+    return result;
+}
 
 QVariantMap finishRemoveEntry(const RemoveEntryState &state) {
     const bool absent = state.presence == RemovePresence::Gone ||
@@ -548,9 +572,10 @@ bool onlyRemovedLink(const struct statx &before, const struct statx &after,
 }
 
 ChangeResult removeEntries(const QList<Entry> &entries, const std::shared_ptr<Task> &task,
-                           const ChangePool::Progress &progress) {
+                           const ChangePool::Progress &progress,
+                           const std::optional<RemoveOptions> &options) {
     ChangeResult change;
-    if (!validEntryBatch(entries)) {
+    if (!options || !validEntryBatch(entries)) {
         change.result = unstartedItemsResult(batchLocations(entries), "failed", "invalid");
         return change;
     }
@@ -566,6 +591,7 @@ ChangeResult removeEntries(const QList<Entry> &entries, const std::shared_ptr<Ta
     const auto links = indexRemoveLinks(expected);
     RemoveContext context{
         entries, task, progress, expected, changed, links, 0, 0, folder ? -1 : entries.size()};
+    context.refuseMounts = options->refuseMounts;
     task->progress(0, context.total);
     if (preflightRemove(entries, states, context)) {
         for (qsizetype i = 0; i < entries.size() && !task->cancelled(); ++i) {

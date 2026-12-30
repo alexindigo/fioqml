@@ -150,6 +150,10 @@ QVariant DirectoryModel::data(const QModelIndex &index, int role) const {
         return entry.modified();
     case MimeTypeRole:
         return m_mimeTypes.value(entry.data()->name);
+    case KindRole:
+        return entry.kind();
+    case TargetKindRole:
+        return entry.targetKind();
     default:
         return {};
     }
@@ -159,7 +163,7 @@ QHash<int, QByteArray> DirectoryModel::roleNames() const {
     return {{EntryRole, "entry"},         {NameRole, "name"},     {PathRole, "path"},
             {IsFolderRole, "isFolder"},   {IsLinkRole, "isLink"}, {IsBrokenRole, "isBroken"},
             {IsNetworkRole, "isNetwork"}, {SizeRole, "size"},     {ModifiedRole, "modified"},
-            {MimeTypeRole, "mimeType"}};
+            {MimeTypeRole, "mimeType"},   {KindRole, "kind"},     {TargetKindRole, "targetKind"}};
 }
 
 QVariant DirectoryModel::path() const { return m_path; }
@@ -170,6 +174,7 @@ bool DirectoryModel::refreshing() const { return m_refreshing; }
 bool DirectoryModel::stale() const { return m_stale; }
 QVariantMap DirectoryModel::refreshError() const { return m_refreshError; }
 bool DirectoryModel::canWrite() const { return m_loadedCanWrite && m_status != Loading; }
+bool DirectoryModel::arranging() const { return m_arranging; }
 bool DirectoryModel::watch() const { return m_watch; }
 DirectoryModel::Watching DirectoryModel::watching() const { return m_watching; }
 int DirectoryModel::count() const { return int(m_rows.size()); }
@@ -537,12 +542,15 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     m_error.clear();
     restoreLoadedEntries();
     if (empty) {
-        clearListing();
-        if (visit != m_visit)
-            return;
+        // Set first: signals from clearing must not find an empty listing ready.
         m_status = Empty;
         m_refreshError.clear();
         m_stale = false;
+        clearListing();
+        if (visit != m_visit) {
+            updateArranging();
+            return;
+        }
     } else if (!requested.valid()) {
         m_error = errorMap({"invalid", requested, {}});
         m_status = Error;
@@ -559,6 +567,7 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     emit pathChanged();
     if (visit == m_visit)
         emit stateChanged();
+    updateArranging();
     if (visit == m_visit)
         schedulePolling();
 }
@@ -769,12 +778,14 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
         if (error.code == "missing" || error.code == "not-a-folder") {
             const bool requestedGone =
                 m_requested == m_loadedRequest || m_requested == m_loadedPath;
-            clearListing();
-            if (visit != m_visit)
-                return;
             if (requestedGone) {
                 m_status = Error;
                 m_error = errorMap(error);
+            }
+            clearListing();
+            if (visit != m_visit) {
+                updateArranging();
+                return;
             }
         }
     } else {
@@ -789,6 +800,8 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
     if (visit == m_visit) {
         finishScan();
         requestProjection();
+    } else {
+        updateArranging();
     }
 }
 
@@ -893,8 +906,19 @@ void DirectoryModel::deferredFinished(quint64 visit, quint64 listing, quint64 sc
 
 void DirectoryModel::requestProjection() {
     m_projectionDirty = true;
-    if (m_projectionRunning || !m_sourcePath.valid())
-        return;
+    if (!m_projectionRunning && m_sourcePath.valid())
+        startProjection();
+    updateArranging();
+}
+
+// Application code runs here and may change the model again.
+void DirectoryModel::updateArranging() {
+    const bool arranging = m_sourcePath.valid() && (m_projectionRunning || m_projectionDirty);
+    if (std::exchange(m_arranging, arranging) != arranging)
+        emit arrangingChanged();
+}
+
+void DirectoryModel::startProjection() {
     m_projectionRunning = true;
     m_projectionDirty = false;
     ProjectionInput input;
@@ -945,6 +969,8 @@ void DirectoryModel::projectionFinished(ProjectionOutput output) {
     applyPendingPath();
     if (m_projectionDirty)
         requestProjection();
+    else
+        updateArranging();
 }
 
 void DirectoryModel::applyProjection(ProjectionOutput output) {
