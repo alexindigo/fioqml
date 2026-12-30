@@ -5,10 +5,26 @@
 
 namespace Fio {
 
+namespace {
+
+// Only the kernel can tell where "link/.." leads.
+bool unresolved(const Location &path) {
+    const auto parts = path.bytes().split('/');
+    return parts.contains(".") || parts.contains("..");
+}
+
+} // namespace
+
 ReadRoute readRoute(const MountTable::Entries &mounts, const Location &path) {
     const auto mount = MountTable::covering(mounts, path);
-    const bool local = mount && mount->local;
+    const bool local = mount && mount->local && !unresolved(path);
     return {local || !mount ? path.bytes() : mount->path, local};
+}
+
+bool watchable(const MountTable::Entries &mounts, const Location &physicalFolder) {
+    const auto mount = MountTable::covering(mounts, physicalFolder);
+    return !mount || !(mount->network || mount->filesystem == "fuse" ||
+                       mount->filesystem.startsWith("fuse.") || mount->filesystem == "virtiofs");
 }
 
 void mergeWatchChanges(WatchHub::Change &pending, const WatchHub::Change &change) {

@@ -55,7 +55,8 @@ static WatchHub::Handle watchFolder(WatchHub &hub, const WatchHub::Subscriber &s
 
 static PathChain::Result installChain(const QByteArray &path, WatchHub &hub,
                                       const WatchHub::Subscriber &subscriber) {
-    return onWorker([&] { return PathChain::install(Location::fromBytes(path), hub, subscriber); });
+    return onWorker(
+        [&] { return PathChain::install(Location::fromBytes(path), {}, hub, subscriber); });
 }
 
 static QList<PathChain::Edge> edges(const QByteArray &path) {
@@ -467,6 +468,50 @@ private slots:
         QCOMPARE(Sys::uiThreadCalls(), 0);
     }
 
+    void serverMountsAreNotWatched_data() {
+        QTest::addColumn<QByteArray>("type");
+        QTest::newRow("nfs") << QByteArray("nfs4");
+        QTest::newRow("fuse") << QByteArray("fuse.custom");
+        QTest::newRow("virtiofs") << QByteArray("virtiofs");
+    }
+
+    void serverMountsAreNotWatched() {
+        QFETCH(QByteArray, type);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto remote = child(fixture, "remote");
+        const auto link = child(fixture, "link");
+        QVERIFY(makeDirectory(remote));
+        QVERIFY(makeDirectory(remote + "/folder"));
+        QCOMPARE(::symlink("remote/folder", link.constData()), 0);
+        const MountTable::Entries local{{1, "/", "ext4", true, false}};
+        auto mounts = local;
+        mounts.append({2, remote, type, false, MountTable::isNetwork(type)});
+        const auto watchCount = [](const QByteArray &path, const MountTable::Entries &table,
+                                   bool *complete) {
+            QObject context;
+            ScanOptions options;
+            options.watch = true;
+            options.hub = std::make_shared<WatchHub>();
+            options.watches = std::make_shared<FolderWatch>();
+            options.watches->chainSubscriber = WatchHub::subscriber(&context, [](auto) {});
+            options.watches->contentsSubscriber = WatchHub::subscriber(&context, [](auto) {});
+            const auto result =
+                onWorker([&] { return scanFolder(Location::fromBytes(path), table, options); });
+            *complete = result.error.code.isEmpty() && options.watches->complete();
+            return options.hub->watches();
+        };
+        bool complete = false;
+        const int parents = int(fixture.path().count('/')) + 1; // With the fixture itself.
+        // Reached directly or through a local link: only local folders are watched.
+        for (const auto &path : {remote + "/folder", link}) {
+            QCOMPARE(watchCount(path, local, &complete), parents + 2);
+            QVERIFY(complete);
+            QCOMPARE(watchCount(path, mounts, &complete), parents);
+            QVERIFY(!complete);
+        }
+    }
+
     void literalChainAndRoot() {
         const auto chain = edges("/parent/missing/file");
         QCOMPARE(chain.size(), 3);
@@ -629,7 +674,8 @@ private slots:
         QCOMPARE(closed.error(), EACCES);
         auto denied = installChain(child(fixture, "closed/missing/file"), hub, subscriber);
         auto notDirectory = installChain(child(fixture, "file/missing/file"), hub, subscriber);
-        QVERIFY(denied.watched);
+        QVERIFY(!denied.watched);
+        QCOMPARE(denied.error, EACCES);
         QVERIFY(notDirectory.watched);
         QVERIFY(!denied.handles.isEmpty());
         QVERIFY(!notDirectory.handles.isEmpty());
@@ -644,7 +690,7 @@ private slots:
         auto subscriber = WatchHub::subscriber(&context, [](auto) {});
         int progress = 0;
         auto chain = onWorker([&] {
-            return PathChain::install(Location::fromBytes(child(fixture, "missing/file")), hub,
+            return PathChain::install(Location::fromBytes(child(fixture, "missing/file")), {}, hub,
                                       subscriber, [&] { ++progress; });
         });
         QVERIFY(chain.watched);

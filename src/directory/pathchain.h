@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 
-#include "core/location.h"
+#include "core/mounttable.h"
 #include "watchhub.h"
 
 namespace Fio {
@@ -21,7 +21,7 @@ public:
     using Progress = std::function<void()>;
     // Both functions run in the scan job, before opening the listed folder.
     static QList<Edge> edges(const Location &path, const Progress &progress = {});
-    static Result install(const Location &path, WatchHub &hub,
+    static Result install(const Location &path, const MountTable::Entries &mounts, WatchHub &hub,
                           const WatchHub::Subscriber &subscriber, const Progress &progress = {});
 };
 

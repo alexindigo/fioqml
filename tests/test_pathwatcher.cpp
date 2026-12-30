@@ -147,6 +147,13 @@ private slots:
         auto remote = readRoute(mounts, Location("/remote/file"));
         QCOMPARE(remote.key, "/remote");
         QVERIFY(!remote.local);
+        // The table knows nothing about where these lead.
+        for (const auto path : {"/local/../remote/file", "/local/./file", "/local/.."}) {
+            const auto unresolved = readRoute(mounts, Location(path));
+            QCOMPARE(unresolved.key, "/");
+            QVERIFY(!unresolved.local);
+        }
+        QVERIFY(readRoute(mounts, Location("/local/.hidden/..name")).local);
         auto unknown = readRoute({}, Location("/file"));
         QCOMPARE(unknown.key, "/file");
         QVERIFY(!unknown.local);
@@ -195,6 +202,22 @@ private slots:
         stopWatchTimer(current);
         stopWatchTimer(current);
         QVERIFY(!current);
+    }
+
+    void foldersArePolled() {
+        Fixture f;
+        QVERIFY(QDir().mkdir(f.path("folder")));
+        f.watcher.setPaths({"/"});
+        QTRY_VERIFY(f.watcher.ready());
+        QCOMPARE(f.watcher.watching(), PathWatcher::Polling);
+        f.watcher.setPaths({f.path("folder")});
+        QTRY_VERIFY(f.watcher.ready());
+        QCOMPARE(f.watcher.watching(), PathWatcher::Polling);
+        QTRY_VERIFY(timer(f.watcher));
+        QSignalSpy changed(&f.watcher, &PathWatcher::changed);
+        QVERIFY(put(f.path("folder/inside")));
+        QVERIFY(tick(timer(f.watcher)));
+        QTRY_COMPARE(changed.count(), 1);
     }
 
     void idleValidityAndFirstStamp() {

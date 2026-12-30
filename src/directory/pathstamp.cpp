@@ -11,7 +11,7 @@ namespace Fio {
 PathStamp readPathStamp(const Location &path, const MountTable::Entries &mounts, WatchHub &hub,
                         const std::shared_ptr<FolderWatch> &watches,
                         const ReadPool::Progress &progress) {
-    auto chain = PathChain::install(path, hub, watches->chainSubscriber, progress);
+    auto chain = PathChain::install(path, mounts, hub, watches->chainSubscriber, progress);
     PathStamp result;
     result.local = readRoute(mounts, path).local;
     for (const auto &folder : chain.folders)
@@ -22,6 +22,8 @@ PathStamp readPathStamp(const Location &path, const MountTable::Entries &mounts,
         struct statx facts{};
         if (Sys::statAt(fd, "", AT_EMPTY_PATH, Kio::statMask(), &facts) == 0)
             result.facts = Kio::entryFacts(facts);
+        // The parents' watches don't report changes inside a folder.
+        result.local &= !result.facts || result.facts->type != S_IFDIR;
         const auto physical = Kio::readLink(AT_FDCWD, "/proc/self/fd/" + QByteArray::number(fd));
         result.local &= physical && readRoute(mounts, Location::fromBytes(*physical)).local;
         Sys::close(fd);
