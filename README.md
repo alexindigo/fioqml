@@ -25,8 +25,12 @@ QML_IMPORT_PATH="$PWD/install/lib/qt6/qml" \
 ```
 
 The example has a path field, breadcrumbs, name filter and live list.
-Double-click a folder to open it. Set `QT_QPA_PLATFORM=offscreen` for
-headless tests, not for the interactive example.
+Double-click a folder to open it. Click an entry to rename it, move it to the
+trash or delete it; new folders go into the folder shown. Delete names the entry
+and asks first: it is permanent, also here. The selection follows a new or renamed
+entry and is cleared by trash and delete. A result that isn't `done` appears in
+plain words with the places to look; `Operations.qml` shows how it is made.
+Set `QT_QPA_PLATFORM=offscreen` for headless tests, not for the interactive example.
 `lib` follows `CMAKE_INSTALL_LIBDIR` if overridden.
 Installation includes the library, `Fio` import, licenses and these documents.
 There are no installed C++ headers or CMake package.
@@ -450,8 +454,11 @@ including after failure. Keep `HOME`, `XDG_DATA_HOME` and `TMPDIR` inside
 that workspace. Gio tests start a private session bus and trash backend.
 The scripts refuse an unset workspace. `tests/test_mount_setup.sh` tests partial setup cleanup.
 The `consumer` test uses the example's actual list over 20,000 changing files.
+The `operations_qml` test clicks through the example's four operations, also in a
+folder whose name isn't UTF-8.
 The `install` test builds a separate QML app, hides the build-tree module,
-then checks installed imports, ELF dependencies and the live process's libraries.
+then checks installed imports, the four operations, ELF dependencies and the live
+process's libraries.
 Thumbnails and drive management are not included yet.
 
 ## License

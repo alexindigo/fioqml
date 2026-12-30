@@ -137,11 +137,17 @@ private slots:
         });
         QVERIFY(!QFileInfo::exists(buildModule));
         QProcess app;
-        app.setProcessEnvironment(installedEnvironment(imports));
+        auto environment = installedEnvironment(imports);
+        environment.insert("HOME", temporary.filePath("home"));
+        environment.insert("XDG_DATA_HOME", temporary.filePath("home/data"));
+        app.setProcessEnvironment(environment);
         app.start(appBuild + "/installed-consumer", {imports, fixture});
         const auto cleanup = qScopeGuard([&] { stop(app); });
         QTRY_VERIFY2(app.canReadLine(), app.readAllStandardError().constData());
         QCOMPARE(app.readLine(), QByteArray("ready\n"));
+        QVERIFY(QFileInfo(temporary.filePath("home/data/Trash/files/unwanted")).isDir());
+        QCOMPARE(QDir(fixture).entryList(QDir::AllEntries | QDir::NoDotAndDotDot),
+                 (QStringList{"first.txt", "second.txt"}));
         const auto maps = readFile(QString("/proc/%1/maps").arg(app.processId()));
         QVERIFY(!maps.isEmpty());
         QVERIFY(!forbidden(maps));
@@ -156,7 +162,7 @@ private slots:
         QVERIFY2(app.readAllStandardError().isEmpty(), "Installed app emitted QML warnings");
 #ifdef FIO_BROWSER_PROGRAM
         QProcess browser;
-        browser.setProcessEnvironment(installedEnvironment(imports));
+        browser.setProcessEnvironment(environment);
         browser.start(FIO_BROWSER_PROGRAM, {fixture});
         const auto closeBrowser = qScopeGuard([&] { stop(browser); });
         QByteArray browserMaps;

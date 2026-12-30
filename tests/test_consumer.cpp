@@ -132,6 +132,34 @@ private slots:
         QCOMPARE(model->count(), 0);
     }
 
+    void listSelectsEntries() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/select-XXXXXX");
+        QVERIFY(folder.isValid());
+        for (const auto name : {"a", "b"})
+            QVERIFY(writeFile(folder.filePath(name), name));
+        DirectoryModel model;
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/tests/consumer.qml"));
+        std::unique_ptr<QObject> root(
+            component.createWithInitialProperties({{"directory", QVariant::fromValue(&model)}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        const auto view = root->findChild<QQuickItem *>("files");
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.count(), 2);
+        const auto entry = [&] { return view->property("currentEntry").value<Entry>(); };
+        const auto select = [&](const QVariant &value) {
+            return QMetaObject::invokeMethod(view, "select", Q_ARG(QVariant, value));
+        };
+        QVERIFY(!entry().data());
+        const auto wanted = model.get(1).toMap().value("entry");
+        QVERIFY(select(wanted));
+        QCOMPARE(view->property("currentIndex").toInt(), 1);
+        QTRY_COMPARE(entry(), wanted.value<Entry>());
+        QVERIFY(select(QVariant::fromValue(nullptr)));
+        QCOMPARE(view->property("currentIndex").toInt(), -1);
+        QTRY_VERIFY(!entry().data());
+    }
+
     void listPresentation() {
         DirectoryModel model;
         QQmlEngine engine;

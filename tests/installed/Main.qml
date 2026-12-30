@@ -7,7 +7,30 @@ Window {
     visible: true
     width: 320
     height: 200
-    property bool verified: listing.status === DirectoryModel.Ready
+    property bool operated: false
+    // Every operation through the installed module; the folder ends as it began.
+    function operate() {
+        const place = Files.location(startPath)
+        const steps = [
+            () => Files.makeFolder(place, "made"),
+            result => Files.rename(result.entry, "renamed"),
+            result => Files.remove(result.entry),
+            () => Files.makeFolder(place, "unwanted"),
+            result => Files.trash(result.entry)
+        ]
+        const next = previous => {
+            if (previous && previous.status !== "done")
+                return
+            const step = steps.shift()
+            if (step)
+                step(previous).finished.connect(next)
+            else
+                operated = true
+        }
+        next(null)
+    }
+    Component.onCompleted: operate()
+    property bool verified: operated && listing.status === DirectoryModel.Ready
         && listing.count === 2 && listing.get(0).name === "first.txt"
         && listing.get(1).name === "second.txt"
         && listing.loadedPath.uri === Files.location(startPath).uri

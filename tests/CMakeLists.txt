@@ -70,9 +70,20 @@ target_link_libraries(test_consumer PRIVATE Qt6::Quick Qt6::QuickControls2)
 qt_add_resources(test_consumer consumer PREFIX "/browser"
     BASE "${PROJECT_SOURCE_DIR}/examples/browser"
     FILES "${PROJECT_SOURCE_DIR}/examples/browser/FileList.qml"
-    "${PROJECT_SOURCE_DIR}/examples/browser/Main.qml")
+    "${PROJECT_SOURCE_DIR}/examples/browser/Main.qml"
+    "${PROJECT_SOURCE_DIR}/examples/browser/Operations.qml")
 qt_add_resources(test_consumer consumer_window PREFIX "/tests" FILES consumer.qml)
 set_tests_properties(consumer PROPERTIES TIMEOUT 120)
+
+fio_test(operations_qml)
+target_compile_definitions(test_operations_qml PRIVATE FIO_TESTING)
+target_link_libraries(test_operations_qml PRIVATE Qt6::Quick Qt6::QuickControls2)
+qt_add_resources(test_operations_qml browser PREFIX "/browser"
+    BASE "${PROJECT_SOURCE_DIR}/examples/browser"
+    FILES "${PROJECT_SOURCE_DIR}/examples/browser/FileList.qml"
+    "${PROJECT_SOURCE_DIR}/examples/browser/Main.qml"
+    "${PROJECT_SOURCE_DIR}/examples/browser/Operations.qml")
+set_tests_properties(operations_qml PROPERTIES TIMEOUT 120)
 
 qt_add_executable(test_install test_install.cpp)
 target_link_libraries(test_install PRIVATE Qt6::Test)

@@ -63,7 +63,16 @@ ApplicationWindow {
             Layout.fillWidth: true
             placeholderText: "Filter names"
         }
+        Operations {
+            objectName: "operations"
+            Layout.fillWidth: true
+            directory: listing
+            entry: files.currentEntry
+            onSelect: entry => files.select(entry)
+        }
         FileList {
+            id: files
+            objectName: "files"
             Layout.fillWidth: true
             Layout.fillHeight: true
             directory: listing
