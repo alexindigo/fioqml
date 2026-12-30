@@ -18,7 +18,8 @@ cmake --build build
 sudo cmake --install build
 ```
 
-To develop it, build with tests and the example. The checkout below is `src`:
+To develop it, build with tests and the example. Run this in the folder above the
+checkout, which is named `src` here:
 
 ```sh
 export TMPDIR="$PWD/tmp"
