@@ -228,7 +228,8 @@ Programs ignoring the lock can still race between the check and swap.
 
 The temporary is synced and closed before the swap. A failed folder sync leaves
 the new bytes visible and reports `done` with `durable: false`. Failed writes
-leave the old bytes. An unprovable or unremovable temporary is named in `places`;
+leave the old bytes, except with code `unknown`: then the swap reported an error
+and may have happened, so look at the target and `places` first. An unprovable or unremovable temporary is named in `places`;
 crash leftovers (`.fio-` plus 16 hex digits) are not removed automatically.
 New targets never replace an existing name, including on the hard-link fallback.
 Without `ifRevision`, a file that appears before the swap is left alone and the write fails with `exists`.
