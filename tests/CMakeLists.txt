@@ -44,6 +44,13 @@ if(FIO_MOUNT_TESTS)
     target_compile_definitions(test_rename PRIVATE FIO_MOUNT_TESTS)
     target_compile_definitions(test_trash PRIVATE FIO_MOUNT_TESTS)
     target_compile_definitions(test_remove PRIVATE FIO_MOUNT_TESTS)
+else()
+    # The delete test only works below a workspace; without the mounts it gets its own.
+    set(workspace "${CMAKE_BINARY_DIR}/remove-test")
+    file(MAKE_DIRECTORY "${workspace}/tmp" "${workspace}/home/data")
+    set_property(TEST remove APPEND PROPERTY ENVIRONMENT
+        "FIO_TEST_WORKSPACE=${workspace}" "TMPDIR=${workspace}/tmp"
+        "HOME=${workspace}/home" "XDG_DATA_HOME=${workspace}/home/data")
 endif()
 set_tests_properties(changepool PROPERTIES TIMEOUT 120)
 set_tests_properties(writing PROPERTIES TIMEOUT 600)
