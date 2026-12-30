@@ -1,7 +1,7 @@
 # fioqml
 
 A Linux QML module for live directory listings, path watching, file facts, reads and file operations.
-No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
+No UI, KDE, Widgets or Quickshell dependency.
 Requires C++20 and Qt 6.8 Core and Qml; tested with Qt 6.8.2 on Debian 13.
 The example and consumer tests also need Quick and Quick Controls 2.
 Tests need Qt Test, libfuse3, FUSE mount access, `unshare` with user namespaces, binutils and Ninja.
@@ -9,8 +9,17 @@ Mount tests also need dosfstools, btrfs-progs, nfs-utils, gio, gvfs, D-Bus and g
 
 ## Build and install
 
-Run inside the assigned project VM, from its disk-backed workspace.
-The checkout below is `src`; keep temporary files on that workspace's disk.
+On Arch Linux, install `qt6-fioqml` from the AUR. From source:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build
+sudo cmake --install build
+```
+
+To develop it, build with tests and the example. Run this in the folder above the
+checkout, which is named `src` here:
 
 ```sh
 export TMPDIR="$PWD/tmp"
@@ -336,6 +345,9 @@ checked for the confirmed identity and change time before anything is
 deleted; one failed check leaves the entire batch untouched. Each turn
 checks again. A later change skips just that entry. On kernels before 6.13 an
 edit within a few milliseconds of confirming can go unnoticed.
+An entry refused as `changed` or `missing` is looked at again by the models that
+show it before `finished`, so a second try uses the current facts. To be asked
+only once, take a fresh entry with `stat` when asking for confirmation.
 
 Links themselves are removed, never their targets. Folders are walked
 iteratively without following links or entering another mount. Selected
