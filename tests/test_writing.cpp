@@ -455,7 +455,8 @@ private slots:
     void fatNewAndExisting() {
         const auto root = qgetenv("FIO_TEST_FAT_ROOT");
         QVERIFY(!root.isEmpty());
-        QVERIFY(root.startsWith("/home/tester/work/fioqml/"));
+        const auto workspace = qgetenv("FIO_TEST_WORKSPACE");
+        QVERIFY(!workspace.isEmpty() && root.startsWith(workspace + "/"));
         struct statfs filesystem{};
         QCOMPARE(::statfs(root.constData(), &filesystem), 0);
         QCOMPARE(filesystem.f_type, long(MSDOS_SUPER_MAGIC));

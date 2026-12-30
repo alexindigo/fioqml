@@ -55,6 +55,23 @@ check_extra_partial_up() {
     rmdir -- "$fake"
 }
 
+check_mount_below() {
+    local below=$workspace/test-mounts/backing/below other
+    other=$(mktemp -d "$TMPDIR/mount-below-XXXXXX")
+    printf '%s\n' kept >"$other/file"
+    "$script" up
+    mkdir -- "$below"
+    mount --bind "$other" "$below"
+    if "$script" down; then
+        exit 1
+    fi
+    [[ $(cat "$other/file") == kept ]]
+    umount -- "$below"
+    check_down
+    rm -- "$other/file"
+    rmdir -- "$other"
+}
+
 workspace=$(realpath -- "${FIO_TEST_WORKSPACE:?FIO_TEST_WORKSPACE is required}")
 [[ $(realpath -- "$0") == "$workspace/src/tests/test_mount_setup.sh" && $(id -u) == 0 ]]
 [[ ${TMPDIR-} == "$workspace/"* && $TMPDIR != "$workspace/" ]]
@@ -80,4 +97,5 @@ done
 "$script" up
 check_down
 check_down
-printf '%s\n' 'Mount setup: partial failure, repeated up/down and cleanup passed'
+check_mount_below
+printf '%s\n' 'Mount setup: partial failure, repeated up/down, foreign mount and cleanup passed'

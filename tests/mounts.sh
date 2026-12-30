@@ -156,6 +156,15 @@ check_fuse() {
         fail "Not the FUSE fixture"
 }
 
+# "findmnt -R" starts at a mount, so it misses one below a plain folder.
+check_unmounted() {
+    local targets target
+    targets=$(findmnt -nl -o TARGET) || fail "Cannot read mounts"
+    while IFS= read -r target; do
+        [[ $target != "$1" && $target != "$1/"* ]] || fail "Fixture still mounted"
+    done <<<"$targets"
+}
+
 is_exported() {
     local listing
     listing=$(exportfs -s) || fail "Cannot read exports"
@@ -209,7 +218,7 @@ extra_down() {
     for directory in "$backing" "$export" "$fuse" "$nfs"; do
         [[ ! -L $directory ]] || fail "Linked fixture directory"
         if [[ -d $directory ]]; then
-            [[ -z $(findmnt -rn -R "$directory" -o TARGET) ]] || fail "Fixture still mounted"
+            check_unmounted "$directory"
             rm -rf -- "$directory"
         fi
     done
@@ -254,7 +263,7 @@ mounts_down() {
     for directory in "$bind" "$bind_source"; do
         [[ ! -L $directory ]] || fail "Linked fixture"
         if [[ -d $directory ]]; then
-            [[ -z $(findmnt -rn -R "$directory" -o TARGET) ]] || fail "Fixture still mounted"
+            check_unmounted "$directory"
             rm -rf -- "$directory"
         fi
     done
