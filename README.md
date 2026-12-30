@@ -331,7 +331,8 @@ trash removes a row and never emits `entryRenamed`.
 `remove` takes the same nonempty entry batch, never paths. Every entry is
 checked for the confirmed identity and change time before anything is
 deleted; one failed check leaves the entire batch untouched. Each turn
-checks again. A later change skips just that entry.
+checks again. A later change skips just that entry. On kernels before 6.13 an
+edit within a few milliseconds of confirming can go unnoticed.
 
 Links themselves are removed, never their targets. Folders are walked
 iteratively without following links or entering another mount. Selected

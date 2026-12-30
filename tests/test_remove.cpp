@@ -7,6 +7,7 @@
 #include "directory/directoryservices.h"
 #include "operations/remove.h"
 #include "qml/files.h"
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QPointer>
@@ -124,6 +125,32 @@ static Entry diskEntry(const QByteArray &path) {
     data.name = path.mid(path.lastIndexOf('/') + 1);
     data.own = Kio::entryFacts(facts);
     return Entry::fromData(std::move(data));
+}
+static bool laterChangeTime(const struct stat &left, const struct stat &right) {
+    return left.st_ctim.tv_sec != right.st_ctim.tv_sec
+               ? left.st_ctim.tv_sec > right.st_ctim.tv_sec
+               : left.st_ctim.tv_nsec > right.st_ctim.tv_nsec;
+}
+// Older kernels stamp files once per clock tick: a write within the tick of the last
+// change leaves the same change time. Afterwards a write to this item is visible.
+static bool waitForNextChangeTime(const QByteArray &path) {
+    workspacePath(path);
+    struct stat item{}, scratch{};
+    if (::lstat(path.constData(), &item))
+        return false;
+    const auto name = path.first(path.lastIndexOf('/')) + "/.clock";
+    const int fd = ::open(name.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    const QDeadlineTimer deadline(30000);
+    bool later = false;
+    while (!later && !deadline.hasExpired() && ::futimens(fd, nullptr) == 0 &&
+           ::fstat(fd, &scratch) == 0) {
+        later = laterChangeTime(scratch, item);
+        std::this_thread::yield();
+    }
+    ::close(fd);
+    return ::unlink(name.constData()) == 0 && later;
 }
 static std::shared_ptr<Task> changeTask() {
     auto task = std::make_shared<Task>(Task::Kind::Change);
@@ -733,7 +760,7 @@ private slots:
                                        phase == (point ? Sys::Phase::After : Sys::Phase::Before);
             if (fired || !now)
                 return 0;
-            fired = opens == 2 && exists(fixture.source) &&
+            fired = opens == 2 && exists(fixture.source) && waitForNextChangeTime(second) &&
                     (change == 0 ? put(second, "changed bytes")
                                  : ::rename(second.constData(), moved.constData()) == 0 &&
                                        (change == 1 || put(second, "foreign bytes")));
@@ -1323,6 +1350,7 @@ private slots:
         RemoveFixture fixture;
         QVERIFY(put(fixture.root + "/second"));
         const auto second = diskEntry(fixture.root + "/second");
+        QVERIFY(waitForNextChangeTime(fixture.root + "/second"));
         if (missing)
             QCOMPARE(::rename((fixture.root + "/second").constData(), fixture.saved.constData()),
                      0);
@@ -1351,7 +1379,8 @@ private slots:
         const auto result = removeOnWorker(entries, [&](const auto &call, auto phase) {
             if (!edited && phase == Sys::Phase::After && call.kind == Sys::CallKind::UnlinkAt &&
                 call.path == "source")
-                edited = put(fixture.root + "/second", "later edit");
+                edited = waitForNextChangeTime(fixture.root + "/second") &&
+                         put(fixture.root + "/second", "later edit");
             return 0;
         });
         QVERIFY(edited);
@@ -1486,6 +1515,18 @@ private slots:
         QCOMPARE(itemAt(result, 1).value("code").toString(), "unavailable");
         QCOMPARE(treeBytes(fixture.source), before);
     }
+    void nextChangeTimeIsLater() {
+        RemoveFixture fixture;
+        struct stat before{}, after{};
+        for (int i = 0; i < 20; ++i) {
+            QCOMPARE(::lstat(fixture.source.constData(), &before), 0);
+            QVERIFY(waitForNextChangeTime(fixture.source));
+            QVERIFY(put(fixture.source, "next bytes"));
+            QCOMPARE(::lstat(fixture.source.constData(), &after), 0);
+            QVERIFY(laterChangeTime(after, before));
+        }
+        QVERIFY(!exists(fixture.root + "/.clock"));
+    }
     void removeOptionsNeedABoolean() {
         QVERIFY(!removeOptions({})->refuseMounts);
         QVERIFY(!removeOptions({{"refuseMounts", false}})->refuseMounts);
@@ -1529,6 +1570,7 @@ private slots:
     void deepContentsAreNotConfirmedButDirectNamesAre() {
         QFETCH(bool, direct);
         RemoveFixture fixture(1);
+        QVERIFY(waitForNextChangeTime(fixture.source));
         QVERIFY(put(fixture.source + (direct ? "/new" : "/inner/deep"), "new contents"));
         const auto result = removeOnWorker(fixture.entries);
         QCOMPARE(result.result.value("status").toString(), direct ? "failed" : "done");
@@ -1642,7 +1684,7 @@ private slots:
             if (!fired && edit == 1 && phase == Sys::Phase::Before &&
                 call.kind == Sys::CallKind::Open && call.path == fixture.root &&
                 !exists(fixture.source))
-                fired = put(second, "concurrent edit");
+                fired = waitForNextChangeTime(second) && put(second, "concurrent edit");
             return 0;
         });
         QCOMPARE(itemAt(result).value("status").toString(), "done");
