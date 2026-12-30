@@ -134,14 +134,17 @@ void ChangePool::schedule(const std::shared_ptr<State> &state) {
             it = state->queued.erase(it);
             continue;
         }
+        if (active >= state->limits.active || int(state->working.size()) >= state->limits.total) {
+            ++it;
+            continue;
+        }
         const bool sameFolder =
             std::any_of(state->working.begin(), state->working.end(),
                         [&](const auto &other) { return sharesFolder(*other, *job); });
         const bool earlierWaiting = std::any_of(state->queued.begin(), it, [&](const auto &other) {
             return other->task->state().running && sharesFolder(*other, *job);
         });
-        if (sameFolder || earlierWaiting || active >= state->limits.active ||
-            int(state->working.size()) >= state->limits.total) {
+        if (sameFolder || earlierWaiting) {
             ++it;
             continue;
         }
