@@ -20,13 +20,34 @@ qt_add_qml_module(fioqml URI Fio VERSION 1.0
     NO_PLUGIN_OPTIONAL
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml/Fio"
     SOURCES src/core/location.h src/core/location.cpp src/core/entry.h src/core/entry.cpp
+    src/core/revision.h src/core/revision.cpp
+    src/io/fileoperation.h src/io/fileoperation.cpp
     src/qml/files.h src/qml/files.cpp
     src/directory/directorymodel.h src/directory/directorymodel.cpp
     src/directory/pathwatcher.h src/directory/pathwatcher.cpp)
 target_sources(fioqml PRIVATE
     src/core/typerules.h src/core/typerules.cpp src/core/nameorder.h src/core/nameorder.cpp
     src/core/sys.h src/core/sys.cpp src/core/mounttable.h src/core/mounttable.cpp
-    src/io/readpool.h src/io/readpool.cpp)
+    src/io/keyedqueue.h src/io/readpool.h src/io/readpool.cpp)
+target_sources(fioqml PRIVATE
+    src/core/place.h src/core/place.cpp src/core/operationresult.h src/core/operationresult.cpp
+    src/io/task.h src/io/task.cpp src/io/facts.h src/io/facts.cpp src/io/query.h src/io/query.cpp
+    src/io/reading.h src/io/reading.cpp)
+target_sources(fioqml PRIVATE
+    src/core/change.h src/core/change.cpp
+    src/directory/modelregistry.h src/directory/modelregistry.cpp
+    src/operations/makefolder.h src/operations/makefolder.cpp
+    src/operations/rename.h src/operations/rename.cpp
+    src/io/changepool.h src/io/changepool.cpp src/io/writing.h src/io/writing.cpp
+    src/core/reconcile.h src/core/reconcile.cpp
+    src/operations/renamenoreplace.h src/operations/renamenoreplace.cpp)
+target_sources(fioqml PRIVATE
+    src/operations/entrybatch.h src/operations/entrybatch.cpp
+    src/operations/kio_trash.h src/operations/kio_trash.cpp
+    src/operations/trashfolders.h src/operations/trashfolders.cpp
+    src/operations/trashrecord.h src/operations/trashrecord.cpp
+    src/operations/trash.h src/operations/trash.cpp)
+target_sources(fioqml PRIVATE src/operations/remove.h src/operations/remove.cpp)
 target_sources(fioqml PRIVATE src/core/kio_stat.h src/core/kio_stat.cpp
     src/core/kio_readlink.h src/core/kio_readlink.cpp
     src/directory/kio_names.h src/directory/kio_names.cpp
@@ -61,6 +82,7 @@ install(FILES README.md UPSTREAM.md CHANGELOG.md DESTINATION "${CMAKE_INSTALL_DO
 install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/fioqml")
 
 option(FIO_BUILD_EXAMPLES "Build the browser example" OFF)
+option(FIO_MOUNT_TESTS "Test operations on prepared guest filesystems" OFF)
 if(FIO_BUILD_EXAMPLES OR BUILD_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
 endif()

@@ -6,7 +6,13 @@ import QtQuick.Layouts
 ListView {
     id: list
     required property var directory
+    readonly property var currentEntry: currentItem ? currentItem.entry : null
     signal activated(var location, bool folder)
+    function select(entry) {
+        currentIndex = entry ? directory.indexOf(entry) : -1
+        if (currentIndex >= 0)
+            positionViewAtIndex(currentIndex, ListView.Contain)
+    }
     function displaySize(value) {
         return value === undefined ? "" : String(value)
     }
@@ -23,6 +29,7 @@ ListView {
     delegate: ItemDelegate {
         id: row
         required property int index
+        required property var entry
         required property string name
         required property var path
         required property bool isFolder

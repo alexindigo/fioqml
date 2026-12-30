@@ -195,6 +195,270 @@ public:
 class ModelTest : public QObject {
     Q_OBJECT
 private slots:
+    void chainedHoldsPreserveUnpublishedRename() {
+        QTemporaryDir folder;
+        const Location path(folder.path());
+        const auto a = modelEntry(path, "a"), b = modelEntry(path, "b"), c = modelEntry(path, "c");
+        auto feed = std::make_shared<ScanFeed>();
+        ScanResult source;
+        source.folder = path;
+        source.entries = {a};
+        feed->set(source);
+        auto gate = std::make_shared<StepGate>();
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        useScanFeed(services, feed);
+        ReleaseSteps release{gate};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QItemSelectionModel selection(&model);
+        selection.select(model.index(0), QItemSelectionModel::Select);
+        QPersistentModelIndex selected(model.index(0));
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        model.holdNames(1, {"a", "b"});
+        QTRY_COMPARE(gate->entered.load(), 2);
+        model.applyEntryRenamed(a, b);
+        model.holdNames(2, {"b", "c"});
+        model.applyEntryRenamed(b, c);
+        gate->release();
+        QTRY_COMPARE(renamed.size(), 2);
+        QCOMPARE(names(model), QList<QString>{"c"});
+        QVERIFY(selected.isValid());
+        QCOMPARE(selected.data(DirectoryModel::NameRole).toString(), "c");
+        QCOMPARE(selection.selectedRows().size(), 1);
+        QCOMPARE(removed.size(), 0);
+        QCOMPARE(inserted.size(), 0);
+        model.releaseNames(1, false);
+        model.releaseNames(2, false);
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void clearedListingRejectsPendingProjection_data() {
+        QTest::addColumn<bool>("rename");
+        QTest::addColumn<QString>("ending");
+        for (bool rename : {false, true})
+            for (const auto &ending : {"missing", "not-a-folder", "empty", "navigate", "destroy"})
+                QTest::newRow((QByteArray(rename ? "rename-" : "settings-") + ending).constData())
+                    << rename << QString::fromLatin1(ending);
+    }
+
+    void clearedListingRejectsPendingProjection() {
+        QFETCH(bool, rename);
+        QFETCH(QString, ending);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path()), other(folder.filePath("B"));
+        auto feed = std::make_shared<ScanFeed>();
+        ScanResult source;
+        source.folder = path;
+        source.entries = {modelEntry(path, "old.txt")};
+        feed->set(source);
+        auto gate = std::make_shared<StepGate>();
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        useScanFeed(services, feed);
+        ReleaseSteps release{gate};
+        auto model = std::make_unique<UnwatchedModel>(&services, nullptr);
+        model->setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model->status(), DirectoryModel::Ready);
+        int announced = 0;
+        connect(model.get(), &DirectoryModel::entryRenamed, this, [&] { ++announced; });
+        if (rename)
+            model->applyEntryRenamed(source.entries.first(), modelEntry(path, "new.txt"));
+        else
+            model->setDescending(true);
+        QTRY_COMPARE(gate->entered.load(), 2);
+        int checked = 0;
+        if (ending == "missing" || ending == "not-a-folder") {
+            ScanResult failed;
+            failed.error = {ending.toLatin1(), path, path.parent()};
+            feed->set(failed);
+            model->recheck({"old.txt", "new.txt"}, [&] { ++checked; });
+            QTRY_COMPARE(checked, 1);
+            QVERIFY(!model->loadedPath().valid());
+        } else if (ending == "destroy")
+            model.reset();
+        else if (ending == "empty")
+            model->setPath("");
+        else {
+            source.folder = other;
+            source.entries = {modelEntry(other, "destination.png")};
+            feed->set(source);
+            model->setPath(QVariant::fromValue(other));
+        }
+        gate->release();
+        bool drained = false;
+        services.projections->submit(this, {}, [&](auto) { drained = true; });
+        QTRY_VERIFY(drained);
+        if (model) {
+            if (ending == "navigate") {
+                QTRY_COMPARE(model->loadedPath(), other);
+                QCOMPARE(names(*model), QList<QString>{"destination.png"});
+                QCOMPARE(model->get(0).toMap().value("mimeType").toString(), "image/png");
+            } else {
+                QCOMPARE(model->count(), 0);
+                QVERIFY(!model->loadedPath().valid());
+                QCOMPARE(model->watching(), DirectoryModel::Off);
+                QCOMPARE(model->hiddenCount(), 0);
+                QCOMPARE(model->excludedCount(), 0);
+                // Dropping an old output must free the worker slot for a new load.
+                source.folder = path;
+                source.entries = {modelEntry(path, "fresh.png")};
+                feed->set(source);
+                model->refresh();
+                if (ending == "empty")
+                    model->setPath(folder.path());
+                QTRY_COMPARE(model->status(), DirectoryModel::Ready);
+                QCOMPARE(names(*model), QList<QString>{"fresh.png"});
+                QCOMPARE(model->get(0).toMap().value("mimeType").toString(), "image/png");
+            }
+        }
+        QCOMPARE(announced, 0);
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void clearDuringProjectionStopsAnnouncements_data() {
+        QTest::addColumn<QString>("signal");
+        for (const auto &signal : {"countsChanged", "stateChanged", "entryRenamed"})
+            QTest::newRow(signal) << QString::fromLatin1(signal);
+    }
+    void clearDuringProjectionStopsAnnouncements() {
+        QFETCH(QString, signal);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        auto gate = std::make_shared<StepGate>();
+        auto feed = std::make_shared<ScanFeed>();
+        ScanResult source;
+        source.folder = path;
+        source.entries = {modelEntry(path, "one"), modelEntry(path, "two", 4, 2)};
+        feed->set(source);
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        useScanFeed(services, feed);
+        ReleaseSteps release{gate};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        model.setDescending(true);
+        QTRY_COMPARE(gate->entered.load(), 2);
+        for (const auto &entry : source.entries) {
+            auto data = *entry.data();
+            data.name += "-new";
+            data.location = path.child(QString::fromUtf8(data.name));
+            model.applyEntryRenamed(entry, Entry::fromData(std::move(data)));
+        }
+        ScanResult failed;
+        failed.error = {"missing", path, path.parent()};
+        feed->set(failed);
+        bool cleared = false;
+        const auto clear = [&] {
+            if (std::exchange(cleared, true))
+                return;
+            model.refreshLoaded();
+            QTRY_VERIFY(!model.loadedPath().valid());
+        };
+        QSignalSpy renamed(&model, &DirectoryModel::entryRenamed);
+        if (signal == "countsChanged")
+            connect(&model, &DirectoryModel::countsChanged, this, clear);
+        else if (signal == "stateChanged")
+            connect(&model, &DirectoryModel::stateChanged, this, clear);
+        else
+            connect(&model, &DirectoryModel::entryRenamed, this, clear);
+        gate->release();
+        QTRY_VERIFY(cleared);
+        bool drained = false;
+        services.projections->submit(this, {}, [&](auto) { drained = true; });
+        QTRY_VERIFY(drained);
+        QCOMPARE(renamed.count(), signal == "entryRenamed" ? 1 : 0);
+        QCOMPARE(model.count(), 0);
+        QVERIFY(!model.loadedPath().valid());
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void lateReadCannotEnterReplacementListing_data() {
+        QTest::addColumn<bool>("deferred");
+        QTest::addColumn<QString>("ending");
+        for (bool deferred : {false, true})
+            for (const auto &ending : {"empty", "navigate", "destroy", "missing"})
+                if (deferred || QByteArray(ending) != "missing")
+                    QTest::newRow(
+                        (QByteArray(deferred ? "deferred-" : "named-") + ending).constData())
+                        << deferred << QString::fromLatin1(ending);
+    }
+
+    void lateReadCannotEnterReplacementListing() {
+        QFETCH(bool, deferred);
+        QFETCH(QString, ending);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path()), other(folder.filePath("B"));
+        auto scan = std::make_shared<ScanFeed>();
+        auto late = std::make_shared<ScanFeed>();
+        ScanResult source;
+        source.folder = path;
+        auto pending = *modelEntry(path, "same.txt", 1).data();
+        pending.pending = true;
+        source.entries = {Entry::fromData(pending)};
+        if (deferred)
+            source.deferred = {{"/late-key", {{source.entries.first(), path, {}, false, 0}}}};
+        scan->set(source);
+        ScanResult old;
+        old.folder = path;
+        old.entries = {modelEntry(path, "same.txt", 999)};
+        late->set(old, 0);
+        DirectoryServices services;
+        useScanFeed(services, scan);
+        services.deferred = [late](const auto &, const auto &, const auto &) {
+            return late->read({}, {}, {});
+        };
+        ReleaseScan release{late};
+        auto model = std::make_unique<UnwatchedModel>(&services, nullptr);
+        model->setPath(folder.path());
+        QTRY_COMPARE(model->status(), DirectoryModel::Ready);
+        int checked = 0;
+        if (!deferred) {
+            useScanFeed(services, late);
+            model->recheck({"same.txt"}, [&] { ++checked; });
+        }
+        QTRY_COMPARE(late->entered.load(), 1);
+        if (ending == "destroy")
+            model.reset();
+        else if (ending == "missing" && deferred) {
+            ScanResult failed;
+            failed.error = {"missing", path, path.parent()};
+            scan->set(failed);
+            model->refresh();
+            QTRY_VERIFY(!model->loadedPath().valid());
+        } else {
+            model->setPath("");
+        }
+        if (model) {
+            source.folder = ending == "navigate" ? other : path;
+            source.entries = {modelEntry(source.folder, "same.txt", 7)};
+            source.deferred.clear();
+            scan->set(source);
+            useScanFeed(services, scan);
+            if (ending == "missing")
+                model->refresh();
+            else
+                model->setPath(QVariant::fromValue(source.folder));
+        }
+        late->release();
+        QTRY_COMPARE(services.reads->threads(), 0);
+        if (model) {
+            QTRY_COMPARE(model->status(), DirectoryModel::Ready);
+            QCOMPARE(model->loadedPath(), source.folder);
+            QCOMPARE(model->get(0).toMap().value("size").toULongLong(), 7);
+            QCOMPARE(model->get(0).toMap().value("mimeType").toString(), "text/plain");
+        }
+        if (!deferred)
+            QCOMPARE(checked, 1);
+    }
+
     void lastReentrantPathWinsEvenWhenCurrent() {
         Fixture f;
         QVERIFY(writeFile(f.path("one")));
@@ -291,6 +555,61 @@ private slots:
         QTRY_COMPARE(refreshed.count(), 1);
         QCOMPARE(names(model), (QList<QString>{"one", "one-link"}));
         QCOMPARE(model.status(), DirectoryModel::Ready);
+        QCOMPARE(model.loadedPath(), path);
+    }
+
+    void recheckAfterAwayAndBackShowsHeldChange_data() {
+        QTest::addColumn<bool>("reading");
+        QTest::newRow("waits-for-read") << true;
+        QTest::newRow("starts-its-own") << false;
+    }
+
+    void recheckAfterAwayAndBackShowsHeldChange() {
+        QFETCH(bool, reading);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        const auto one = modelEntry(path, "one");
+        ScanResult source;
+        source.folder = path;
+        source.entries = {one, modelEntry(path, "two", 4, 2)};
+        auto scan = std::make_shared<ScanFeed>();
+        scan->set(source);
+        DirectoryServices services;
+        useScanFeed(services, scan);
+        ReleaseScan release{scan};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        const auto shownSize = [&] {
+            const int row = model.indexOf(QVariant::fromValue(one));
+            return model.get(row).toMap().value("size").toInt();
+        };
+        // An operation changed "one", and holds the name until every list shows it.
+        model.holdNames(1, {"one"});
+        if (reading) {
+            scan->set(source, 1);
+            model.refresh();
+            QTRY_COMPARE(scan->entered.load(), 2);
+        }
+        source.entries[0] = modelEntry(path, "one", 9);
+        QList<int> sizesWhenDone;
+        bool redirected = false;
+        connect(&model, &DirectoryModel::rowsRemoved, this, [&] {
+            if (std::exchange(redirected, true))
+                return;
+            model.setPath(folder.filePath("elsewhere"));
+            model.setPath(folder.path());
+            scan->set(source);
+            model.recheck({"one"}, [&] { sizesWhenDone.append(shownSize()); }, {1});
+        });
+        model.setPrefix("one");
+        QTRY_VERIFY(redirected);
+        QTRY_COMPARE(sizesWhenDone, QList<int>{9});
+        model.releaseNames(1);
+        QTRY_VERIFY(!model.refreshing());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCOMPARE(shownSize(), 9);
+        QCOMPARE(sizesWhenDone.size(), 1);
         QCOMPARE(model.loadedPath(), path);
     }
 
@@ -909,6 +1228,54 @@ private slots:
                      .toULongLong(),
                  77);
         follow->release();
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
+    void factsReadDuringHoldAreReadAgain() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        auto data = *modelEntry(path, "link", 6, 7).data();
+        data.own->type = S_IFLNK;
+        data.linkText = "/other/target";
+        ScanResult source;
+        source.folder = path;
+        source.entries = {Entry::fromData(data)};
+        auto scan = std::make_shared<ScanFeed>();
+        scan->set(source);
+        auto follow = std::make_shared<ScanFeed>();
+        auto known = data;
+        known.target = EntryFacts{2, 8, S_IFREG, {9, 0}, 77, FileTime{88, 0}};
+        ScanResult completed;
+        completed.entries = {Entry::fromData(known)};
+        follow->set(completed, 0);
+        DirectoryServices services;
+        useScanFeed(services, scan);
+        services.deferred = [follow](const auto &, const auto &, const auto &) {
+            return follow->read({}, {}, {});
+        };
+        ReleaseScan release{follow};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        data.pending = true;
+        source.entries = {Entry::fromData(data)};
+        source.deferred = {
+            {"/other", {{source.entries.first(), Location("/other/target"), {}, true, 0}}}};
+        scan->set(source);
+        model.holdNames(1, {"link"});
+        bool rechecked = false;
+        model.recheck({"link"}, [&] { rechecked = true; }, {1});
+        QTRY_VERIFY(rechecked);
+        QTRY_COMPARE(follow->entered.load(), 1);
+        // The facts arrive while the name is still held for another model's sake.
+        follow->release();
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCoreApplication::processEvents();
+        QVERIFY(model.get(0).toMap().value("entry").value<Entry>().data()->pending);
+        model.releaseNames(1);
+        QTRY_VERIFY(!model.get(0).toMap().value("entry").value<Entry>().data()->pending);
+        QCOMPARE(model.get(0).toMap().value("size").toULongLong(), 77);
+        QCOMPARE(follow->entered.load(), 2);
         QTRY_COMPARE(services.reads->threads(), 0);
     }
 

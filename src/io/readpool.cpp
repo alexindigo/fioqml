@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "readpool.h"
+#include "keyedqueue.h"
 
 #include <QTimer>
 #include <algorithm>
 #include <chrono>
-#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -51,7 +51,10 @@ struct ReadPool::State {
     bool stopped = false;
     ReadPool *owner = nullptr;
     int physical = 0;
-    std::deque<std::shared_ptr<Job>> queued;
+#ifdef FIO_TESTING
+    quint64 queueSteps = 0;
+#endif
+    KeyedQueue<std::shared_ptr<Job>> queued;
     std::vector<std::shared_ptr<Job>> running;
 };
 
@@ -117,7 +120,7 @@ void ReadPool::submit(QByteArray key, bool local, QObject *requester, Work work,
         finish(job, {{}, "not-responding"});
         return;
     }
-    m_state->queued.push_back(job);
+    m_state->queued.append(job->key, job);
     schedule(m_state);
     notifyTimer(m_state);
 }
@@ -131,8 +134,8 @@ void ReadPool::notifyTimer(const std::shared_ptr<State> &state) {
 void ReadPool::updateTimer() {
     std::lock_guard lock(m_state->mutex);
     const bool needed =
-        !m_state->queued.empty() || std::any_of(m_state->running.begin(), m_state->running.end(),
-                                                [](const auto &job) { return !job->timedOut; });
+        !m_state->queued.isEmpty() || std::any_of(m_state->running.begin(), m_state->running.end(),
+                                                  [](const auto &job) { return !job->timedOut; });
     if (needed && !m_timer->isActive())
         m_timer->start();
     else if (!needed)
@@ -146,16 +149,17 @@ void ReadPool::schedule(const std::shared_ptr<State> &state) {
                                 [](const auto &job) { return !job->timedOut; });
     auto nonLocal = std::count_if(state->running.begin(), state->running.end(),
                                   [](const auto &job) { return !job->local; });
-    for (auto it = state->queued.begin(); it != state->queued.end();) {
-        const auto job = *it;
+    using Answer = KeyedQueue<std::shared_ptr<Job>>::Answer;
+    state->queued.visitFirst([&](const std::shared_ptr<Job> &job) {
+        if (active >= state->limits.active || state->physical >= state->limits.total)
+            return Answer::Stop;
+#ifdef FIO_TESTING
+        ++state->queueSteps;
+#endif
         const bool sameKey = std::any_of(state->running.begin(), state->running.end(),
                                          [&](const auto &other) { return other->key == job->key; });
-        if (sameKey || active >= state->limits.active || state->physical >= state->limits.total ||
-            (!job->local && nonLocal >= state->limits.nonLocal)) {
-            ++it;
-            continue;
-        }
-        it = state->queued.erase(it);
+        if (sameKey || (!job->local && nonLocal >= state->limits.nonLocal))
+            return Answer::Keep;
         job->lastProgress = state->clock();
         state->running.push_back(job);
         ++state->physical;
@@ -163,7 +167,8 @@ void ReadPool::schedule(const std::shared_ptr<State> &state) {
         if (!job->local)
             ++nonLocal;
         std::thread(&ReadPool::run, state, job).detach();
-    }
+        return Answer::Take;
+    });
 }
 
 void ReadPool::progress(const std::shared_ptr<State> &state, const std::shared_ptr<Job> &job) {
@@ -191,27 +196,17 @@ void ReadPool::poll() {
             continue;
         job->timedOut = true;
         finish(job, {{}, "not-responding"});
-        for (auto it = m_state->queued.begin(); it != m_state->queued.end();) {
-            if ((*it)->key == job->key) {
-                finish(*it, {{}, "not-responding"});
-                it = m_state->queued.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        for (const auto &waiting : m_state->queued.takeLine(job->key))
+            finish(waiting, {{}, "not-responding"});
     }
     const auto stuckNonLocal =
         std::count_if(m_state->running.begin(), m_state->running.end(),
                       [](const auto &job) { return !job->local && job->timedOut; });
     if (stuckNonLocal >= m_state->limits.nonLocal || m_state->physical >= m_state->limits.total) {
-        for (auto it = m_state->queued.begin(); it != m_state->queued.end();) {
-            if (!(*it)->local || m_state->physical >= m_state->limits.total) {
-                finish(*it, {{}, "not-responding"});
-                it = m_state->queued.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        const bool full = m_state->physical >= m_state->limits.total;
+        for (const auto &waiting :
+             m_state->queued.takeIf([&](const auto &job) { return full || !job->local; }))
+            finish(waiting, {{}, "not-responding"});
     }
     schedule(m_state);
     notifyTimer(m_state);
@@ -227,5 +222,11 @@ int ReadPool::threads() const {
     std::lock_guard lock(m_state->mutex);
     return m_state->physical;
 }
+#ifdef FIO_TESTING
+quint64 ReadPool::queueSteps() const {
+    std::lock_guard lock(m_state->mutex);
+    return m_state->queueSteps;
+}
+#endif
 
 } // namespace Fio

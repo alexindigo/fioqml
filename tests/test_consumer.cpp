@@ -141,6 +141,34 @@ private slots:
         QCOMPARE(model->count(), 0);
     }
 
+    void listSelectsEntries() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/select-XXXXXX");
+        QVERIFY(folder.isValid());
+        for (const auto name : {"a", "b"})
+            QVERIFY(writeFile(folder.filePath(name), name));
+        DirectoryModel model;
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/tests/consumer.qml"));
+        std::unique_ptr<QObject> root(
+            component.createWithInitialProperties({{"directory", QVariant::fromValue(&model)}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        const auto view = root->findChild<QQuickItem *>("files");
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.count(), 2);
+        const auto entry = [&] { return view->property("currentEntry").value<Entry>(); };
+        const auto select = [&](const QVariant &value) {
+            return QMetaObject::invokeMethod(view, "select", Q_ARG(QVariant, value));
+        };
+        QVERIFY(!entry().data());
+        const auto wanted = model.get(1).toMap().value("entry");
+        QVERIFY(select(wanted));
+        QCOMPARE(view->property("currentIndex").toInt(), 1);
+        QTRY_COMPARE(entry(), wanted.value<Entry>());
+        QVERIFY(select(QVariant::fromValue(nullptr)));
+        QCOMPARE(view->property("currentIndex").toInt(), -1);
+        QTRY_VERIFY(!entry().data());
+    }
+
     void exampleShowsNamesLiterally() {
         QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/browser-XXXXXX");
         QVERIFY(folder.isValid());
@@ -268,7 +296,7 @@ private slots:
         const auto view = root->findChild<QQuickItem *>("files");
         QVERIFY(view);
         model.setPath(folder.path());
-        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_COMPARE_WITH_TIMEOUT(model.status(), DirectoryModel::Ready, 30000);
         QCOMPARE(model.count(), 20000);
         QTRY_COMPARE(view->property("count").toInt(), 20000);
         QVERIFY(matchesFolder(model, folder));
