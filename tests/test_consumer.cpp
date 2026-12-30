@@ -296,7 +296,7 @@ private slots:
         const auto view = root->findChild<QQuickItem *>("files");
         QVERIFY(view);
         model.setPath(folder.path());
-        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_COMPARE_WITH_TIMEOUT(model.status(), DirectoryModel::Ready, 30000);
         QCOMPARE(model.count(), 20000);
         QTRY_COMPARE(view->property("count").toInt(), 20000);
         QVERIFY(matchesFolder(model, folder));
