@@ -12,11 +12,25 @@ bool recordChange(QList<FolderChange> *changes, int folder, const QByteArray &na
         return false;
     for (auto &change : *changes)
         if (sameFile(change.folder, *facts)) {
-            change.names.insert(name);
+            if (!change.whole)
+                change.names.insert(name);
             return true;
         }
     changes->append({*facts, {name}, {}, {}});
     return true;
+}
+
+void recordWholeFolderChange(QList<FolderChange> &changes, const std::optional<EntryFacts> &folder,
+                             bool attempted) {
+    if (!attempted || !folder || folder->type != S_IFDIR)
+        return;
+    for (auto &change : changes)
+        if (sameFile(change.folder, *folder)) {
+            change.whole = true;
+            change.names.clear();
+            return;
+        }
+    changes.append({*folder, {}, {}, {}, true});
 }
 
 } // namespace Fio

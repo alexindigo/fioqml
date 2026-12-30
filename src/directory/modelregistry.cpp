@@ -169,9 +169,11 @@ void ModelRegistry::recheck(const QList<FolderChange> &changes, std::function<vo
             continue;
         QSet<QByteArray> names;
         QSet<quintptr> holds;
+        bool whole = false;
         for (const auto &change : changes)
             if (model->showsFolder(change.folder)) {
                 names.unite(change.names);
+                whole |= change.whole;
                 if (change.hold)
                     holds.insert(quintptr(change.hold.get()));
                 for (const auto &[oldEntry, newEntry] : change.renames) {
@@ -183,10 +185,11 @@ void ModelRegistry::recheck(const QList<FolderChange> &changes, std::function<vo
                                              Entry::fromData(std::move(newData)));
                 }
             }
-        if (names.isEmpty())
+        if (names.isEmpty() && !whole)
             continue;
         ++pending->remaining;
-        model->recheck(std::move(names), [pending] { pending->applied(); }, std::move(holds));
+        model->recheck(
+            std::move(names), [pending] { pending->applied(); }, std::move(holds), whole);
     }
     // Keep the hold until every model's named read and projection have settled.
     pending->applied();

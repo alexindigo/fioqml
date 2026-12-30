@@ -9,6 +9,7 @@
 #include "operations/makefolder.h"
 #include "operations/rename.h"
 #include "operations/trash.h"
+#include "operations/remove.h"
 #include <QQmlEngine>
 
 namespace Fio {
@@ -146,6 +147,21 @@ FileOperation *Files::trash(const QVariant &value, QObject *owner) {
     m_services->changes->submitFolders(
         batchFolders(entries), task,
         [entries, task](const auto &progress) { return trashEntries(entries, task, progress); },
+        paths.isEmpty() ? Location() : paths.first());
+    return operation;
+}
+
+FileOperation *Files::remove(const QVariant &value, QObject *owner) {
+    const auto entries = entryBatch(value);
+    const auto paths = batchLocations(entries);
+    const auto task = std::make_shared<Task>(Task::Kind::Change);
+    task->onNotStarted([paths](const auto &status, const auto &code) {
+        return unstartedItemsResult(paths, status, code);
+    });
+    auto operation = view(task, owner);
+    m_services->changes->submitFolders(
+        batchFolders(entries), task,
+        [entries, task](const auto &progress) { return removeEntries(entries, task, progress); },
         paths.isEmpty() ? Location() : paths.first());
     return operation;
 }

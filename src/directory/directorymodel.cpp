@@ -29,12 +29,12 @@ bool DirectoryModel::showsFolder(const EntryFacts &folder) const {
 }
 
 void DirectoryModel::recheck(QSet<QByteArray> names, std::function<void()> done,
-                             QSet<quintptr> allowedHolds) {
-    if (!m_loadedPath.valid() || names.isEmpty()) {
+                             QSet<quintptr> allowedHolds, bool whole) {
+    if (!m_loadedPath.valid() || (names.isEmpty() && !whole)) {
         done();
         return;
     }
-    m_rechecks.append({0, std::move(names), std::move(done), std::move(allowedHolds)});
+    m_rechecks.append({0, std::move(names), std::move(done), std::move(allowedHolds), whole});
     dispatchRechecks();
 }
 
@@ -43,15 +43,17 @@ void DirectoryModel::dispatchRechecks() {
         return;
     QSet<QByteArray> names;
     QSet<quintptr> allowed;
+    bool whole = false;
     for (auto &check : m_rechecks)
         if (!check.scan) {
             check.scan = m_scan + 1;
             names.unite(check.names);
             allowed.unite(check.allowedHolds);
+            whole |= check.whole;
         }
-    if (!names.isEmpty()) {
+    if (whole || !names.isEmpty()) {
         m_readAllowedHolds = std::move(allowed);
-        requestNamed(std::move(names));
+        requestNamed(whole ? QSet<QByteArray>() : std::move(names));
     }
 }
 
@@ -262,6 +264,10 @@ void DirectoryModel::dispatchChanges() {
 void DirectoryModel::requestNamed(QSet<QByteArray> names) {
     stopPolling();
     m_readNames = std::move(names);
+    if (m_readNames.isEmpty()) {
+        m_deferred.clear();
+        m_deferredScans.clear();
+    }
     for (const auto &name : std::as_const(m_readNames))
         m_deferredScans.remove(name);
     m_scanRunning = true;

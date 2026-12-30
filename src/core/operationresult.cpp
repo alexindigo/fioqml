@@ -74,6 +74,8 @@ QByteArray fileErrorCode(int error) {
     switch (error) {
     case EEXIST:
         return "exists";
+    case ENOTEMPTY:
+        return "not-empty";
     case EROFS:
         return "read-only";
     case ENOSPC:

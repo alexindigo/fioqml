@@ -40,7 +40,8 @@ enum class CallKind {
     LinkAt,
     UnlinkAt,
     MakeDirectoryAt,
-    Filesystem
+    Filesystem,
+    OpenFolderInside
 };
 enum class Phase { Before, After };
 struct Call {
@@ -79,6 +80,7 @@ void resetUiThreadCalls();
 int lastPollTimeout();
 int openAt(int fd, const QByteArray &path, int flags);
 int openAtNoMount(int fd, const QByteArray &path, int flags);
+int openFolderInside(int fd, const QByteArray &name);
 int statAt(int fd, const QByteArray &path, int flags, unsigned mask, struct statx *facts);
 ssize_t readLinkAt(int fd, const QByteArray &path, char *buffer, size_t size);
 DIR *openDirectory(int fd);

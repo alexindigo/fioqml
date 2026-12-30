@@ -98,7 +98,7 @@ public:
     void applyEntryRenamed(const Entry &oldEntry, const Entry &newEntry);
     bool showsFolder(const EntryFacts &folder) const;
     void recheck(QSet<QByteArray> names, std::function<void()> done,
-                 QSet<quintptr> allowedHolds = {});
+                 QSet<quintptr> allowedHolds = {}, bool whole = false);
     void holdNames(quintptr hold, const QSet<QByteArray> &names);
     void releaseNames(quintptr hold, bool refresh = true);
 
@@ -172,6 +172,7 @@ private:
         QSet<QByteArray> names;
         std::function<void()> done;
         QSet<quintptr> allowedHolds;
+        bool whole = false;
     };
     QList<Recheck> m_rechecks;
     QHash<quintptr, QSet<QByteArray>> m_holds;

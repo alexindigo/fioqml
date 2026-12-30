@@ -135,6 +135,7 @@ ChangeResult renameEntry(const Entry &entry, const Location &newPath,
         if (hold && old.name != next.name)
             hold(change.touched, task);
         result = renameNoReplace(item, old, next, true);
+        recordWholeFolderChange(change.touched, own, result.attempted);
     }
     if (progress)
         progress();

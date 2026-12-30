@@ -176,6 +176,7 @@ TrashAttempt trashInto(Descriptor &item, const Place &old, const EntryFacts &own
             continue;
         const auto moved = record.ready ? renameNoReplace(item, old, next)
                                         : RenameResult{Reconciled::Old, record.error, false};
+        recordWholeFolderChange(touched, own, moved.attempted);
         if (progress)
             progress();
         auto finished =

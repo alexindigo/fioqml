@@ -151,6 +151,7 @@ DirectoryModel {
 | 10 | `makeFolder(parent, name, owner)` | Create exactly one folder without replacing; fresh `entry` and per-item result |
 | 11 | `rename(entry, newName, owner)` | Rename in the same folder without replacing; `entry` and per-item result |
 | 12 | `trash(entries, owner)` | Move confirmed entries to Freedesktop trash, without copying or replacing |
+| 13 | `remove(entries, owner)` | Permanently delete confirmed entries; no confirmation UI or undo |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
@@ -309,6 +310,43 @@ Multi-folder batches queue behind earlier changes sharing any parent.
 Source, trash-files and trash-info models recheck before `finished`;
 trash removes a row and never emits `entryRenamed`.
 
+`remove` takes the same nonempty entry batch, never paths. Every entry is
+checked for the confirmed identity and change time before anything is
+deleted; one failed check leaves the entire batch untouched. Each turn
+checks again. A later change skips just that entry.
+
+Links themselves are removed, never their targets. Folders are walked
+iteratively without following links or entering another mount. Selected
+mounts stop the whole batch; descendant mounts stay and are reported.
+Folder deletion requires Linux openat2 safety flags, with no fallback.
+Nested btrfs subvolumes are folders, not mounts. Permissions are never
+changed to make deletion work.
+
+Results use the same per-item shape as trash. `removed` includes every
+removed child and the entry itself; `failed` counts all failures, with the
+first 100 full locations in `failures`. A surviving partly emptied folder
+is `partial`; an uncertain failed removal is `unknown`. A different item
+at the old name is never reported as ours or removed during recovery.
+Progress counts removals, with unknown total (-1) for any folder batch.
+Cancellation is checked before every removal and folder read; completed
+work stays done. A continuously refilled folder stops with `not-empty`.
+
+Deleting several hard links updates later confirmed change times only
+when the open inode proves exactly one link was removed and size, mtime,
+permissions and owner stayed equal. A concurrent write makes later links
+`changed`. Limits: Linux removes names, not a specified inode, so a file
+swapped in after the final check can be deleted. Attribute-only changes
+during that hard-link accounting instant can go unnoticed. Folder
+confirmation notices direct children changing, not deeper changes.
+There is no 30-second deadline. Parent models update before completion;
+an attempted delete, trash or rename of a folder also refreshes models of
+that folder itself, including `watch: false` models and empty folders.
+Remove never emits `entryRenamed`. A file is never held open by the name being
+removed, so NFS deletes it at once. NFS files another program holds open can leave
+client-generated `.nfs` names; their folder stays and reports a partial result.
+On NFS the change time of a file can move for some milliseconds after a write;
+an entry confirmed in that time is refused as `changed`.
+
 ## FileOperation
 
 All asynchronous `Files` functions return a `FileOperation`.
@@ -414,7 +452,7 @@ The scripts refuse an unset workspace. `tests/test_mount_setup.sh` tests partial
 The `consumer` test uses the example's actual list over 20,000 changing files.
 The `install` test builds a separate QML app, hides the build-tree module,
 then checks installed imports, ELF dependencies and the live process's libraries.
-Permanent deletion, thumbnails and drive management are not included yet.
+Thumbnails and drive management are not included yet.
 
 ## License
 

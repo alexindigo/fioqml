@@ -39,6 +39,61 @@ int runHook(Hook *hook, const Call &call, Phase phase) {
     return error;
 }
 
+bool testFolderWithinRoot(int folder, const QByteArray &root) {
+    const int boundary = ::open(root.constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (boundary < 0)
+        return false;
+    struct stat expected{};
+    int current = ::fcntl(folder, F_DUPFD_CLOEXEC, 0);
+    bool inside = false;
+    if (::fstat(boundary, &expected) == 0) {
+        while (current >= 0) {
+            struct stat own{}, above{};
+            if (::fstat(current, &own))
+                break;
+            if (own.st_dev == expected.st_dev && own.st_ino == expected.st_ino) {
+                inside = true;
+                break;
+            }
+            const int parent =
+                ::openat(current, "..", O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (parent < 0)
+                break;
+            const bool atRoot = ::fstat(parent, &above) != 0 ||
+                                (own.st_dev == above.st_dev && own.st_ino == above.st_ino);
+            ::close(current);
+            current = parent;
+            if (atRoot)
+                break;
+        }
+    }
+    if (current >= 0)
+        ::close(current);
+    ::close(boundary);
+    return inside;
+}
+
+bool unlinkWithinTestRoot(int folder, const QByteArray &name) {
+    const auto root = qgetenv("FIO_TEST_UNLINK_ROOT");
+    if (root.isEmpty())
+        return true;
+    if (!root.startsWith('/') || name.isEmpty() || name == "." || name == ".." ||
+        name.contains('/') || name.contains('\0'))
+        return false;
+    const auto path = "/proc/self/fd/" + QByteArray::number(folder);
+    QByteArray bytes(1024, Qt::Uninitialized);
+    for (;;) {
+        const auto count = ::readlink(path.constData(), bytes.data(), size_t(bytes.size()));
+        if (count < 0)
+            return errno == ENAMETOOLONG && testFolderWithinRoot(folder, root);
+        if (count < bytes.size()) {
+            bytes.resize(count);
+            return bytes == root || bytes.startsWith(root + "/");
+        }
+        bytes.resize(bytes.size() * 2);
+    }
+}
+
 template <typename Work> auto invoke(Call call, Work work) {
     using Result = decltype(work());
     recordCall();
@@ -118,6 +173,14 @@ int openAtNoMount(int fd, const QByteArray &path, int flags) {
         static_cast<int>(::syscall(SYS_openat2, fd, path.constData(), &how, sizeof(how))));
 }
 
+int openFolderInside(int fd, const QByteArray &name) {
+    constexpr int flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    const open_how how{flags, 0, RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS};
+    return FIO_SYS_CALL(
+        (Call{CallKind::OpenFolderInside, fd, name, flags}),
+        static_cast<int>(::syscall(SYS_openat2, fd, name.constData(), &how, sizeof(how))));
+}
+
 int statAt(int fd, const QByteArray &path, int flags, unsigned mask, struct statx *facts) {
     return FIO_SYS_CALL((Call{CallKind::StatAt, fd, path, flags, mask, facts}),
                         ::statx(fd, path.constData(), flags, mask, facts));
@@ -186,6 +249,12 @@ int linkAt(int oldFd, const QByteArray &oldName, int newFd, const QByteArray &ne
         ::linkat(oldFd, oldName.constData(), newFd, newName.constData(), flags));
 }
 int unlinkAt(int fd, const QByteArray &name, int flags) {
+#ifdef FIO_TESTING
+    if (!unlinkWithinTestRoot(fd, name)) {
+        errno = EPERM;
+        return -1;
+    }
+#endif
     return FIO_SYS_CALL((Call{CallKind::UnlinkAt, fd, name, flags}),
                         ::unlinkat(fd, name.constData(), flags));
 }
