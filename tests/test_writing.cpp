@@ -1019,6 +1019,23 @@ private slots:
             QVERIFY(result.value("places").toList().isEmpty());
         }
     }
+    void linkTargetWithSlashIsNoFile() {
+        for (const bool existing : {true, false}) {
+            QTemporaryDir folder;
+            const auto root = QFile::encodeName(folder.path());
+            if (existing)
+                QVERIFY(put(root + "/target", "old bytes"));
+            QCOMPARE(::symlink("target/", (root + "/link").constData()), 0);
+            const auto before = QDir(folder.path()).entryList(QDir::AllEntries | QDir::System);
+            const auto request = writeRequest(
+                QVariant::fromValue(Location::fromBytes(root + "/link")), QByteArray("new"), {});
+            const auto result = writeAtomic(request, startedChange());
+            QCOMPARE(result.value("status").toString(), "failed");
+            QCOMPARE(result.value("code").toString(), "not-a-file");
+            QCOMPARE(get(root + "/target"), QByteArray(existing ? "old bytes" : ""));
+            QCOMPARE(QDir(folder.path()).entryList(QDir::AllEntries | QDir::System), before);
+        }
+    }
     void newModeRawNamesAndLinks() {
         QTemporaryDir folder;
         const auto root = QFile::encodeName(folder.path()) + "/raw-\xff";

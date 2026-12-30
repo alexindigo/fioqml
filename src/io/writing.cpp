@@ -91,6 +91,11 @@ Place writeTarget(const Location &path) {
             place.error = errno;
             return place;
         }
+        // The slash asks for a folder, and Location would drop it.
+        if (text->endsWith('/')) {
+            place.error = EISDIR;
+            return place;
+        }
         const auto parent = descriptorLocation(place.folder.get());
         if (!parent.valid()) {
             place.error = errno;
@@ -304,7 +309,8 @@ QVariantMap writeAtomic(const WriteRequest &request, const std::shared_ptr<Task>
         return writeFailure(request.lock, fileErrorCode(lock.error));
     auto target = changeStep(progress, [&] { return writeTarget(request.path); });
     if (!target.valid() || target.error)
-        return writeFailure(request.path, fileErrorCode(target.error));
+        return writeFailure(request.path,
+                            target.error == EISDIR ? "not-a-file" : fileErrorCode(target.error));
     const auto before = changeStep(progress, [&] { return targetFacts(target); });
     if (!before && errno != ENOENT)
         return writeFailure(request.path, fileErrorCode(errno));
