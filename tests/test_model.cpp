@@ -1483,16 +1483,17 @@ private slots:
         QVERIFY(!services.mounts->loaded());
         source->fail = true;
         source->release();
-        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_COMPARE(model.status(), DirectoryModel::Error);
+        QCOMPARE(model.error().value("code").toString(), "unavailable");
         QVERIFY(!services.mounts->loaded());
         const int attemptsBeforeRefresh = source->attempts.load();
         {
             std::lock_guard lock(source->mutex);
             source->fail = false;
         }
-        QSignalSpy refreshed(&model, &DirectoryModel::refreshed);
         model.refresh();
-        QTRY_COMPARE(refreshed.count(), 1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QCOMPARE(names(model), QList<QString>{"one"});
         QVERIFY(services.mounts->loaded());
         QCOMPARE(source->attempts.load(), attemptsBeforeRefresh + 1);
     }

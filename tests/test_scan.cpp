@@ -390,6 +390,23 @@ private slots:
         QVERIFY(!onWorker([&] { return Kio::readLink(AT_FDCWD, child(dir, "absent").bytes()); }));
     }
 
+    void everyStepOfDeferredTargetIsProgress() {
+        QTemporaryDir dir;
+        QVERIFY(writeFile(child(dir, "end")));
+        EntryData data;
+        data.name = "link";
+        data.location = child(dir, "link");
+        data.pending = true;
+        const QByteArray steps = QByteArray("./").repeated(300);
+        const DeferredScan group{
+            "/", {{Entry::fromData(data), Location(dir.path()), steps + "end", true, 0}}};
+        int progress = 0;
+        const auto result =
+            onWorker([&] { return scanDeferred(group, localMounts(), [&] { ++progress; }); });
+        QVERIFY(!byName(result, "link").isBroken());
+        QCOMPARE(progress, 302); // 300 dots, the file, and the entry itself.
+    }
+
     void deferredChainsKeepKernelPathSemantics() {
         QTemporaryDir dir;
         QVERIFY(::mkdir(child(dir, "first").bytes().constData(), 0700) == 0);

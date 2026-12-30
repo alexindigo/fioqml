@@ -33,8 +33,7 @@ void DirectoryServices::whenMountsReady(QObject *requester, ReadPool::Finished f
     reads->submit(
         "fioqml:mount-table", true, requester,
         [table = mounts](const auto &) {
-            table->waitUntilLoaded();
-            return ReadPool::Result{};
+            return ReadPool::Result{{}, table->waitUntilLoaded() ? "" : "unavailable"};
         },
         std::move(finished));
 }

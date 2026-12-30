@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <fcntl.h>
 #include <mutex>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
@@ -235,6 +236,48 @@ private slots:
         QVERIFY(put(f.path("folder/inside")));
         QVERIFY(tick(timer(f.watcher)));
         QTRY_COMPARE(changed.count(), 1);
+    }
+
+    void deniedFolderIsPolledAndKeepsStamp() {
+        Fixture f;
+        QVERIFY(QDir().mkdir(f.path("closed")));
+        QVERIFY(put(f.path("closed/item")));
+        const auto folder = f.path("closed").toUtf8();
+        const auto reopen = qScopeGuard([&] { ::chmod(folder.constData(), 0700); });
+        auto reads = std::make_shared<std::atomic<int>>(0);
+        f.services.stamp = [reads](const auto &path, const auto &mounts, auto &hub,
+                                   const auto &watches, const auto &progress) {
+            auto result = readPathStamp(path, mounts, hub, watches, progress);
+            ++*reads;
+            return result;
+        };
+        // The file can be read, but its folder can't be watched.
+        QCOMPARE(::chmod(folder.constData(), 0100), 0);
+        QSignalSpy mounts(f.services.mounts.get(), &MountTable::changed);
+        QSignalSpy changed(&f.watcher, &PathWatcher::changed);
+        f.watcher.setPaths({f.path("closed/item")});
+        QTRY_VERIFY(f.watcher.ready());
+        QVERIFY(lookedAgain(f.services, f.watcher, mounts));
+        QCOMPARE(f.watcher.watching(), PathWatcher::Polling);
+        QVERIFY(put(f.path("closed/item"), "longer data"));
+        QTRY_VERIFY(timer(f.watcher));
+        QVERIFY(tick(timer(f.watcher)));
+        QTRY_COMPARE(changed.count(), 1);
+        // Not being allowed to look is not a disappearance.
+        for (const auto mode : {0000, 0100}) {
+            QTRY_VERIFY(!timer(f.watcher, "fioqml-gather") && timer(f.watcher));
+            const int before = *reads;
+            QCOMPARE(::chmod(folder.constData(), mode_t(mode)), 0);
+            f.drain();
+            QTRY_VERIFY(reads->load() > before);
+            QTRY_VERIFY(!timer(f.watcher, "fioqml-gather") && timer(f.watcher));
+            QCOMPARE(changed.count(), 1);
+            QCOMPARE(f.watcher.watching(), PathWatcher::Polling);
+        }
+        QCOMPARE(::chmod(folder.constData(), 0700), 0);
+        QVERIFY(QFile::remove(f.path("closed/item")));
+        f.drain();
+        QTRY_COMPARE(changed.count(), 2);
     }
 
     void idleValidityAndFirstStamp() {

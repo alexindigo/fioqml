@@ -141,6 +141,7 @@ void walkTarget(ScanResult &result, EntryData data, int anchorFd, Location curre
                 finishTarget(result, std::move(data), {});
                 return;
             }
+            reportProgress(progress);
             continue;
         }
         const auto candidate = part == ".." ? current.parent() : appendBytes(current, part);
