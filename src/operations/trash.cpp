@@ -88,7 +88,7 @@ TrashObservation observeTrashMove(const Place &old, const Place &next, const Ent
         result.places = Reconciled::Unknown;
         return result;
     }
-    result.empty = !atTrash && trashError == ENOENT;
+    result.empty = !atTrash && nameAbsent(trashError);
     result.foreign = atTrash && !sameFile(*atTrash, own);
     result.atOld = atOld && sameFile(*atOld, own);
     if (!move.error && move.attempted && move.places == Reconciled::Old && atOld && !result.atOld) {
@@ -96,7 +96,7 @@ TrashObservation observeTrashMove(const Place &old, const Place &next, const Ent
         result.foreign = true;
     }
     if (move.error && move.attempted) {
-        if ((oldError && oldError != ENOENT) || (trashError && trashError != ENOENT))
+        if ((oldError && !nameAbsent(oldError)) || (trashError && !nameAbsent(trashError)))
             result.places = Reconciled::Unknown;
         else {
             const bool source = atOld && sameFile(*atOld, own);

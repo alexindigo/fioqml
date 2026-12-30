@@ -12,7 +12,7 @@ QList<Location> possiblePlace(const Place &place, bool uncertain = false) {
     if (uncertain)
         return {place.location};
     const auto facts = identity(place);
-    return facts || errno != ENOENT ? QList<Location>{place.location} : QList<Location>{};
+    return facts || !nameAbsent(errno) ? QList<Location>{place.location} : QList<Location>{};
 }
 
 std::optional<EntryFacts> reservedFolderIdentity(int folder) {

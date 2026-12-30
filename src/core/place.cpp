@@ -76,6 +76,7 @@ std::optional<EntryFacts> identity(const Place &place) {
     const auto facts = freshFacts(place.folder.get(), place.name, AT_SYMLINK_NOFOLLOW, mask);
     return facts ? std::optional(Kio::entryFacts(*facts)) : std::nullopt;
 }
+bool nameAbsent(int error) { return error == ENOENT || error == ENAMETOOLONG; }
 bool sameFile(const EntryFacts &left, const EntryFacts &right) {
     return left.device == right.device && left.inode == right.inode && left.type == right.type;
 }

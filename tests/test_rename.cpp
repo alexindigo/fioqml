@@ -1120,6 +1120,69 @@ private slots:
         QVERIFY(!exists(fixture.newPath()));
     }
 
+    void nameAbsentErrors_data() {
+        QTest::addColumn<int>("error");
+        QTest::addColumn<bool>("absent");
+        for (int error : {ENOENT, ENAMETOOLONG})
+            QTest::newRow(std::strerror(error)) << error << true;
+        for (int error : {0, ENOTDIR, EACCES, EPERM, ELOOP, EIO, ESTALE, EINVAL, ETIMEDOUT})
+            QTest::newRow(std::strerror(error)) << error << false;
+    }
+    void nameAbsentErrors() {
+        QFETCH(int, error);
+        QFETCH(bool, absent);
+        QCOMPARE(nameAbsent(error), absent);
+    }
+
+    void tooLongNameLeavesItemUntouched_data() {
+        QTest::addColumn<int>("scenario");
+        QTest::addColumn<int>("size");
+        for (int scenario : {0, 1, 5, 6})
+            for (int size : {255, 256})
+                QTest::addRow("%s-%d", qPrintable(scenarioName(scenario)), size)
+                    << scenario << size;
+    }
+    void tooLongNameLeavesItemUntouched() {
+        QFETCH(int, scenario);
+        QFETCH(int, size);
+        RenameFixture fixture(scenario);
+        fixture.newName = QByteArray(size, 'n');
+        int fallbacks = 0;
+        ChangeResult change;
+        std::thread worker([&] {
+            const auto entry =
+                statItem(Location::fromBytes(fixture.oldPath()), {}).value("entry").value<Entry>();
+            auto task = std::make_shared<Task>(Task::Kind::Change);
+            task->begin();
+            Sys::ScopedHook hook([&](const auto &call, auto phase) {
+                if (phase != Sys::Phase::Before)
+                    return 0;
+                fallbacks += call.kind == (fixture.folder ? Sys::CallKind::MakeDirectoryAt
+                                                          : Sys::CallKind::LinkAt);
+                return fixture.fallback && call.kind == Sys::CallKind::RenameNoReplace ? EINVAL : 0;
+            });
+            change = renameEntry(entry, Location::fromBytes(fixture.newPath()), task);
+        });
+        worker.join();
+        const bool fits = size == 255;
+        const auto item = change.result.value("items").toList().value(0).toMap();
+        QCOMPARE(fallbacks, fixture.fallback ? 1 : 0);
+        QCOMPARE(change.result.value("status").toString(), fits ? "done" : "failed");
+        QCOMPARE(change.result.value("code").toString(), fits ? "" : "name-too-long");
+        QCOMPARE(item.value("status").toString(), fits ? "done" : "untouched");
+        QCOMPARE(item.value("code").toString(), fits ? "" : "name-too-long");
+        const auto kept = fits ? fixture.newPath() : fixture.oldPath();
+        QCOMPARE(item.value("places").toList(),
+                 QVariantList{QVariant::fromValue(Location::fromBytes(kept))});
+        QVERIFY(same(kept, fixture.own));
+        QCOMPARE(get(fixture.folder ? kept + "/payload" : kept), "item bytes");
+        QCOMPARE(
+            QDir(fixture.directory.path())
+                .entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)
+                .size(),
+            1);
+    }
+
     void operationReportsBothLinksOrStrandedTemporary_data() {
         QTest::addColumn<bool>("temporary");
         QTest::newRow("both-links") << false;

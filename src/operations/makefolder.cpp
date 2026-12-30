@@ -54,7 +54,7 @@ ChangeResult makeFolder(const Location &path, const MountTable::Entries &mounts,
     }
     const auto facts = identity(place);
     if (error) {
-        const bool absent = !facts && errno == ENOENT;
+        const bool absent = !facts && nameAbsent(errno);
         change.result =
             folderResult(path, absent ? "failed" : "unknown",
                          absent ? fileErrorCode(error) : QByteArray("unknown"), {}, !absent);

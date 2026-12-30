@@ -866,6 +866,52 @@ private slots:
         QCOMPARE(Sys::uiThreadCalls(), 0);
     }
 
+    void tooLongNamesAreRefused_data() {
+        QTest::addColumn<QString>("call");
+        QTest::addColumn<int>("size");
+        for (const auto &call : {"makeFolder", "rename-file", "rename-folder"})
+            for (int size : {255, 256})
+                QTest::addRow("%s-%d", call, size) << QString::fromLatin1(call) << size;
+    }
+    void tooLongNamesAreRefused() {
+        QFETCH(QString, call);
+        QFETCH(int, size);
+        QTemporaryDir directory;
+        const Location base(directory.path());
+        QVERIFY(call == "rename-folder" ? QDir().mkdir(base.child("old").text())
+                                        : putFile(base.child("old").text()));
+        DirectoryServices services;
+        Files files(&services, nullptr);
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(false);
+        model.setPath(QVariant::fromValue(base));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        const auto old = model.get(0).toMap().value("entry").value<Entry>();
+        const QString name(size, 'n');
+        const std::unique_ptr<FileOperation> operation(
+            call == "makeFolder" ? files.makeFolder(QVariant::fromValue(base), name)
+                                 : files.rename(old, name));
+        QTRY_VERIFY(!operation->running());
+        const auto result = operation->result();
+        const auto item = result.value("items").toList().value(0).toMap();
+        const bool fits = size == 255;
+        QCOMPARE(result.value("status").toString(), fits ? "done" : "failed");
+        QCOMPARE(result.value("code").toString(), fits ? "" : "name-too-long");
+        QCOMPARE(item.value("status").toString(), fits ? "done" : "untouched");
+        QCOMPARE(item.value("code").toString(), fits ? "" : "name-too-long");
+        QStringList expected{"old"};
+        if (fits)
+            expected = call == "makeFolder" ? QStringList{name, "old"} : QStringList{name};
+        QCOMPARE(
+            QDir(directory.path())
+                .entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                           QDir::Name),
+            expected);
+        QCOMPARE(model.count(), expected.size());
+        for (const auto &shown : expected)
+            QVERIFY(model.indexOf(QVariant::fromValue(base.child(shown))) >= 0);
+    }
+
     void createFolderNeverReplacesOrMakesParents() {
         QTemporaryDir directory;
         const Location base(directory.path());
