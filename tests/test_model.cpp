@@ -558,6 +558,61 @@ private slots:
         QCOMPARE(model.loadedPath(), path);
     }
 
+    void recheckAfterAwayAndBackShowsHeldChange_data() {
+        QTest::addColumn<bool>("reading");
+        QTest::newRow("waits-for-read") << true;
+        QTest::newRow("starts-its-own") << false;
+    }
+
+    void recheckAfterAwayAndBackShowsHeldChange() {
+        QFETCH(bool, reading);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        const auto one = modelEntry(path, "one");
+        ScanResult source;
+        source.folder = path;
+        source.entries = {one, modelEntry(path, "two", 4, 2)};
+        auto scan = std::make_shared<ScanFeed>();
+        scan->set(source);
+        DirectoryServices services;
+        useScanFeed(services, scan);
+        ReleaseScan release{scan};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        const auto shownSize = [&] {
+            const int row = model.indexOf(QVariant::fromValue(one));
+            return model.get(row).toMap().value("size").toInt();
+        };
+        // An operation changed "one", and holds the name until every list shows it.
+        model.holdNames(1, {"one"});
+        if (reading) {
+            scan->set(source, 1);
+            model.refresh();
+            QTRY_COMPARE(scan->entered.load(), 2);
+        }
+        source.entries[0] = modelEntry(path, "one", 9);
+        QList<int> sizesWhenDone;
+        bool redirected = false;
+        connect(&model, &DirectoryModel::rowsRemoved, this, [&] {
+            if (std::exchange(redirected, true))
+                return;
+            model.setPath(folder.filePath("elsewhere"));
+            model.setPath(folder.path());
+            scan->set(source);
+            model.recheck({"one"}, [&] { sizesWhenDone.append(shownSize()); }, {1});
+        });
+        model.setPrefix("one");
+        QTRY_VERIFY(redirected);
+        QTRY_COMPARE(sizesWhenDone, QList<int>{9});
+        model.releaseNames(1);
+        QTRY_VERIFY(!model.refreshing());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCOMPARE(shownSize(), 9);
+        QCOMPARE(sizesWhenDone.size(), 1);
+        QCOMPARE(model.loadedPath(), path);
+    }
+
     void interruptedProjectionRepairsLoadedRows_data() {
         QTest::addColumn<QString>("destination");
         QTest::addColumn<bool>("bulk");

@@ -493,6 +493,9 @@ void DirectoryModel::repeatDroppedReads() {
     if (m_publishScan || (!m_scanRunning && !factsMissing))
         return;
     m_scanRunning = false;
+    // This also replaces a recheck's own read, which knew the holds it may pass.
+    for (auto &check : m_rechecks)
+        check.scan = 0;
     if (m_status != Loading && m_loadedPath.valid())
         refreshLoaded();
     else
