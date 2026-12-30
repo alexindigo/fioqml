@@ -9,8 +9,16 @@ Mount tests also need dosfstools, btrfs-progs, nfs-utils, gio, gvfs, D-Bus and g
 
 ## Build and install
 
-Run inside the assigned project VM, from its disk-backed workspace.
-The checkout below is `src`; keep temporary files on that workspace's disk.
+On Arch Linux, install `qt6-fioqml` from the AUR. From source:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build
+sudo cmake --install build
+```
+
+To develop it, build with tests and the example. The checkout below is `src`:
 
 ```sh
 export TMPDIR="$PWD/tmp"
