@@ -83,6 +83,12 @@ static void collect(QQmlEngine &engine) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+// For waiting: the engine also scans the C++ stack, where an old pointer can keep a view a while.
+static bool collected(QQmlEngine &engine, const QPointer<FileOperation> &view) {
+    collect(engine);
+    return view.isNull();
+}
+
 static FileOperation *qmlStat(QQmlEngine &engine) {
     auto value = engine.evaluate("Files.stat(queryPath)");
     return qobject_cast<FileOperation *>(value.toQObject());
@@ -1222,8 +1228,7 @@ private slots:
                               " && order.join(',') === 'renamed,operation,files'"
                               " && Files.running === 0")
                     .toBool());
-        collect(engine);
-        QTRY_VERIFY(view.isNull());
+        QTRY_VERIFY(collected(engine, view));
         QFile saved(base.child("new").text());
         QVERIFY(saved.open(QIODevice::ReadOnly));
         QCOMPARE(saved.readAll(), "kept");
@@ -1415,8 +1420,7 @@ private slots:
         QVERIFY(saved.open(QIODevice::ReadOnly));
         QCOMPARE(saved.readAll(), QByteArray("A\0\xff", 3));
         disconnect(global);
-        collect(engine);
-        QTRY_VERIFY(operation.isNull());
+        QTRY_VERIFY(collected(engine, operation));
         QTRY_COMPARE(services->changes->threads(), 0);
     }
 
@@ -1787,8 +1791,7 @@ private slots:
         QTRY_VERIFY(finished);
         QCOMPARE(order, (QStringList{"operation", "files"}));
         disconnect(ordered);
-        collect(engine);
-        QTRY_VERIFY(view.isNull());
+        QTRY_VERIFY(collected(engine, view));
         QTRY_COMPARE(services->reads->threads(), 0);
 
         engine.evaluate("var retained = Files.stat(queryPath)");
@@ -1799,8 +1802,7 @@ private slots:
         collect(engine);
         QVERIFY(retained);
         engine.evaluate("retained = null");
-        collect(engine);
-        QTRY_VERIFY(retained.isNull());
+        QTRY_VERIFY(collected(engine, retained));
     }
 
     void javascriptSeesQueryResults() {
@@ -1902,8 +1904,7 @@ private slots:
         value = QJSValue();
         QSignalSpy finished(files, &Files::finished);
         delete owner;
-        collect(engine);
-        QTRY_VERIFY(operation.isNull());
+        QTRY_VERIFY(collected(engine, operation));
         QVERIFY(task->cancelled());
         gate->release();
         QTRY_COMPARE(services->reads->threads(), 0);
