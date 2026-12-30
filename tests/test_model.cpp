@@ -217,6 +217,83 @@ private slots:
         QVERIFY(f.model.error().isEmpty());
     }
 
+    void awayAndBackWhileRowsChangeKeepsReading_data() {
+        QTest::addColumn<QString>("interrupted");
+        QTest::newRow("held-read") << QString("held-read");
+        QTest::newRow("applying-read") << QString("applying-read");
+        QTest::newRow("held-facts") << QString("held-facts");
+    }
+
+    void awayAndBackWhileRowsChangeKeepsReading() {
+        QFETCH(QString, interrupted);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        const auto known = modelEntry(path, "one-link");
+        auto waiting = *known.data();
+        waiting.pending = true;
+        const auto link = Entry::fromData(waiting);
+        ScanResult source;
+        source.folder = path;
+        source.entries = {modelEntry(path, "one"), modelEntry(path, "two"), link};
+        source.deferred = {{"/remote-key", {{link, Location("/remote-key"), {}, true, 0}}}};
+        ScanResult facts;
+        facts.entries = {known};
+        auto scan = std::make_shared<ScanFeed>();
+        auto follow = std::make_shared<ScanFeed>();
+        scan->set(source);
+        follow->set(facts, interrupted == "held-facts" ? 0 : std::numeric_limits<int>::max());
+        DirectoryServices services;
+        useScanFeed(services, scan);
+        services.deferred = [follow](const auto &, const auto &, const auto &) {
+            return follow->read({}, {}, {});
+        };
+        ReleaseScan releaseScan{scan};
+        ReleaseScan releaseFollow{follow};
+        UnwatchedModel model(&services, nullptr);
+        QAbstractItemModelTester tester(&model,
+                                        QAbstractItemModelTester::FailureReportingMode::QtTest);
+        const auto waitsForFacts = [&] {
+            const auto row = model.get(model.indexOf(QVariant::fromValue(known))).toMap();
+            return row.value("entry").value<Entry>().data()->pending;
+        };
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_COMPARE(follow->entered.load(), 1);
+        if (interrupted != "held-facts")
+            QTRY_VERIFY(!waitsForFacts());
+        bool redirected = false;
+        connect(&model, &DirectoryModel::rowsRemoved, this, [&] {
+            if (!std::exchange(redirected, true)) {
+                model.setPath(folder.filePath("elsewhere"));
+                model.setPath(folder.path());
+            }
+        });
+        if (interrupted == "held-read") {
+            scan->set(source, 1);
+            model.refresh();
+            QTRY_COMPARE(scan->entered.load(), 2);
+        }
+        if (interrupted == "applying-read") {
+            source.entries.removeAt(1);
+            scan->set(source);
+            model.refresh();
+        } else {
+            model.setPrefix("one");
+        }
+        QTRY_VERIFY(redirected);
+        scan->set(source);
+        follow->set(facts);
+        QTRY_VERIFY(!model.refreshing());
+        QTRY_VERIFY(!waitsForFacts());
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QSignalSpy refreshed(&model, &DirectoryModel::refreshed);
+        model.refresh();
+        QTRY_COMPARE(refreshed.count(), 1);
+        QCOMPARE(names(model), (QList<QString>{"one", "one-link"}));
+        QCOMPARE(model.status(), DirectoryModel::Ready);
+        QCOMPARE(model.loadedPath(), path);
+    }
+
     void interruptedProjectionRepairsLoadedRows_data() {
         QTest::addColumn<QString>("destination");
         QTest::addColumn<bool>("bulk");

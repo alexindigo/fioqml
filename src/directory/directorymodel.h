@@ -108,6 +108,7 @@ signals:
 private:
     void changePath(const QVariant &value, const Location &requested, bool empty);
     void applyPendingPath();
+    void repeatDroppedReads();
     void restoreLoadedEntries();
     void clearListing();
     void requestScan(const Location &path, bool refresh);
