@@ -114,6 +114,7 @@ signals:
 private:
     void changePath(const QVariant &value, const Location &requested, bool empty);
     void applyPendingPath();
+    void repeatDroppedReads();
     void restoreLoadedEntries();
     QList<Entry> renamedLoadedEntries() const;
     void clearListing();

@@ -34,7 +34,7 @@ bool FolderWatch::complete() const {
 
 bool FolderWatch::chainComplete() const {
     std::lock_guard lock(m_mutex);
-    return !m_cancelled && m_chain.watched &&
+    return !m_cancelled && m_chain.watched && !m_chain.refused &&
            std::all_of(m_chain.handles.cbegin(), m_chain.handles.cend(),
                        [](const auto &handle) { return handle.active(); });
 }

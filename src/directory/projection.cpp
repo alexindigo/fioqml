@@ -95,15 +95,12 @@ Projection project(const QList<Entry> &entries, const ProjectionSettings &settin
     std::vector<ProjectedRow> rows;
     rows.reserve(size_t(entries.size()));
     for (const auto &entry : entries) {
-        const bool hidden = entry.data()->name.startsWith('.');
-        if ((hidden && !settings.showHidden) || !included(entry, settings, queries, prefix)) {
-            if (hidden)
-                ++result.hiddenCount;
-            else
-                ++result.excludedCount;
-        } else {
+        if (!settings.showHidden && entry.data()->name.startsWith('.'))
+            ++result.hiddenCount;
+        else if (!included(entry, settings, queries, prefix))
+            ++result.excludedCount;
+        else
             rows.push_back(projectedRow(entry, order));
-        }
     }
     std::sort(rows.begin(), rows.end(), [&](const auto &left, const auto &right) {
         return compareRows(left, right, settings) < 0;

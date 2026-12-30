@@ -11,6 +11,7 @@ namespace Fio {
 struct PathStamp {
     std::optional<EntryFacts> facts;
     bool local = false;
+    QByteArray error = {}; // Set when the path could not be read; it may still exist.
 };
 
 PathStamp readPathStamp(const Location &path, const MountTable::Entries &mounts, WatchHub &hub,

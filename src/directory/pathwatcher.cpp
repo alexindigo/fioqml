@@ -106,8 +106,8 @@ void PathWatcher::submitStamp(const Item &item, quint64 generation) {
         route.key, route.local, this,
         [path = item->location, mounts, watches, hub = m_services->hub,
          stamp = m_services->stamp](const auto &progress) {
-            return ReadPool::Result{
-                QVariant::fromValue(stamp(path, *mounts, *hub, watches, progress)), {}};
+            const auto result = stamp(path, *mounts, *hub, watches, progress);
+            return ReadPool::Result{QVariant::fromValue(result), result.error};
         },
         [this, item, generation](auto result) {
             stampFinished(item, generation, std::move(result));

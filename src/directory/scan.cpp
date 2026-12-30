@@ -5,6 +5,7 @@
 #include "core/sys.h"
 #include "core/operationresult.h"
 #include "kio_names.h"
+#include "watchsupport.h"
 #include <algorithm>
 #include <cerrno>
 #include <deque>
@@ -141,6 +142,7 @@ void walkTarget(ScanResult &result, EntryData data, int anchorFd, Location curre
                 finishTarget(result, std::move(data), {});
                 return;
             }
+            reportProgress(progress);
             continue;
         }
         const auto candidate = part == ".." ? current.parent() : appendBytes(current, part);
@@ -268,7 +270,7 @@ ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,
     }
     if (options.watch && options.watches && options.hub)
         options.watches->installChain(PathChain::install(
-            folder, *options.hub, options.watches->chainSubscriber, options.progress));
+            folder, mounts, *options.hub, options.watches->chainSubscriber, options.progress));
     const int fd = Sys::open(folder.bytes(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
         const int error = errno;
@@ -299,7 +301,7 @@ ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,
     }
     result.checkedNames = options.names;
     result.watches = options.watches;
-    if (options.watch && options.watches && options.hub)
+    if (options.watch && options.watches && options.hub && watchable(mounts, physicalFolder))
         result.watchAdded = options.watches->installContents(
             options.hub->watch(fd, options.watches->contentsSubscriber));
     if (options.watch && options.addWatch)

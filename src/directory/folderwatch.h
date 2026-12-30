@@ -16,7 +16,9 @@ struct FolderWatch {
     void installChain(PathChain::Result result);
     bool installContents(WatchHub::Handle handle);
     void cancel();
+    // The contents are watched; a refused parent only hides its own renaming.
     bool complete() const;
+    // Nothing but the chain is watched, so a refused parent counts.
     bool chainComplete() const;
 
 private:

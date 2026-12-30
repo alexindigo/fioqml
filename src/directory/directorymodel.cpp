@@ -478,8 +478,25 @@ void DirectoryModel::setPath(const QVariant &value) {
 void DirectoryModel::applyPendingPath() {
     if (m_pendingPath) {
         const auto path = *std::exchange(m_pendingPath, {});
+        const auto visit = m_visit;
         setPath(path);
+        if (visit == m_visit)
+            repeatDroppedReads();
     }
+}
+
+void DirectoryModel::repeatDroppedReads() {
+    // Away and back while rows were applied: the path is the same, but answers
+    // still on their way belong to the visit that ended.
+    const bool factsMissing = std::any_of(m_entries.cbegin(), m_entries.cend(),
+                                          [](const auto &entry) { return entry.data()->pending; });
+    if (m_publishScan || (!m_scanRunning && !factsMissing))
+        return;
+    m_scanRunning = false;
+    if (m_status != Loading && m_loadedPath.valid())
+        refreshLoaded();
+    else
+        refresh();
 }
 
 void DirectoryModel::restoreLoadedEntries() {

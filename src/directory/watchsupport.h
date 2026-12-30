@@ -13,6 +13,8 @@ struct ReadRoute {
 };
 
 ReadRoute readRoute(const MountTable::Entries &mounts, const Location &path);
+// False where a server answers: adding a watch asks it, with the hub locked.
+bool watchable(const MountTable::Entries &mounts, const Location &physicalFolder);
 void mergeWatchChanges(WatchHub::Change &pending, const WatchHub::Change &change);
 std::shared_ptr<QObject> watchContext(QObject *parent);
 void startWatchTimer(QTimer *&timer, QObject *owner, const char *name, int interval,

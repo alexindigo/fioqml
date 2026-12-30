@@ -2,6 +2,7 @@
 #include "pathchain.h"
 #include "core/kio_readlink.h"
 #include "core/sys.h"
+#include "watchsupport.h"
 #include <QHash>
 #include <algorithm>
 #include <cerrno>
@@ -65,8 +66,27 @@ void addLinkEdges(QHash<Location, QSet<QByteArray>> &edges, const Location &path
 
 qsizetype depth(const Location &path) { return path.isRoot() ? 0 : path.bytes().count('/'); }
 
-bool skippedParent(int error) {
-    return error == ENOENT || error == ENOTDIR || error == EACCES || error == EPERM;
+// Such a parent is noticed through its own parent once it appears.
+bool absentParent(int error) { return error == ENOENT || error == ENOTDIR; }
+
+void recordFailure(PathChain::Result &result, int error) {
+    if (absentParent(error))
+        return;
+    if (error == EACCES || error == EPERM) {
+        result.refused = true;
+        return;
+    }
+    result.watched = false;
+    result.error = error;
+}
+
+WatchHub::Handle watchParent(int fd, const MountTable::Entries &mounts, WatchHub &hub,
+                             const WatchHub::Subscriber &subscriber,
+                             const WatchHub::Interest &interest) {
+    const auto physical = Kio::readLink(AT_FDCWD, "/proc/self/fd/" + QByteArray::number(fd));
+    if (!physical || !watchable(mounts, Location::fromBytes(*physical)))
+        return {};
+    return hub.watch(fd, subscriber, interest);
 }
 
 } // namespace
@@ -88,8 +108,8 @@ QList<PathChain::Edge> PathChain::edges(const Location &path, const Progress &pr
     return result;
 }
 
-PathChain::Result PathChain::install(const Location &path, WatchHub &hub,
-                                     const WatchHub::Subscriber &subscriber,
+PathChain::Result PathChain::install(const Location &path, const MountTable::Entries &mounts,
+                                     WatchHub &hub, const WatchHub::Subscriber &subscriber,
                                      const Progress &progress) {
     Result result;
     if (!path.valid())
@@ -99,17 +119,14 @@ PathChain::Result PathChain::install(const Location &path, WatchHub &hub,
         result.folders.append(edge.folder);
         const int fd = Sys::open(edge.folder.bytes(), O_PATH | O_DIRECTORY | O_CLOEXEC);
         if (fd >= 0) {
-            auto handle = hub.watch(fd, subscriber, {false, edge.names});
+            auto handle = watchParent(fd, mounts, hub, subscriber, {false, edge.names});
             Sys::close(fd);
             if (handle.active())
                 result.handles.append(std::move(handle));
-            else if (!skippedParent(handle.error())) {
-                result.watched = false;
-                result.error = handle.error();
-            }
-        } else if (!skippedParent(errno)) {
-            result.watched = false;
-            result.error = errno;
+            else
+                recordFailure(result, handle.error());
+        } else {
+            recordFailure(result, errno);
         }
         if (progress)
             progress();

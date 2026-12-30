@@ -69,6 +69,16 @@ static ScanResult finishDeferred(ScanResult result, const MountTable::Entries &m
     return result;
 }
 
+static bool hasConstrainedOpen() {
+    return onWorker([] {
+        const int fd = Sys::openAtNoMount(AT_FDCWD, ".", O_PATH | O_CLOEXEC);
+        const bool supported = fd >= 0 || errno != ENOSYS;
+        if (fd >= 0)
+            Sys::close(fd);
+        return supported;
+    });
+}
+
 class ScanTest : public QObject {
     Q_OBJECT
 private slots:
@@ -137,7 +147,14 @@ private slots:
                 (STATX_TYPE | STATX_INO | STATX_CTIME));
     }
 
+    void namesLinksAndPipe_data() {
+        QTest::addColumn<bool>("oldKernel");
+        QTest::newRow("this-kernel") << false;
+        QTest::newRow("no-openat2") << true;
+    }
+
     void namesLinksAndPipe() {
+        QFETCH(bool, oldKernel);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QList<QByteArray> names{"a#?%\n", QByteArray(255, 'x'), "\xff", "\xfe", ".hidden"};
@@ -150,11 +167,19 @@ private slots:
         QVERIFY(::symlink("loop", child(dir, "loop").bytes().constData()) == 0);
         QVERIFY(::symlink("a#?%\n", child(dir, "file-link").bytes().constData()) == 0);
         Sys::resetUiThreadCalls();
-        const auto result = scan(Location(dir.path()));
+        ScanOptions options;
+        if (oldKernel)
+            options.openTarget = [](int, const QByteArray &, int) {
+                errno = ENOSYS;
+                return -1;
+            };
+        auto result = scan(Location(dir.path()), localMounts(), options);
         QVERIFY(result.error.code.isEmpty());
         QCOMPARE(result.entries.size(), names.size() + 6);
         QVERIFY(result.canWrite);
-        QVERIFY(result.deferred.isEmpty());
+        QCOMPARE(result.deferred.isEmpty(), !oldKernel && hasConstrainedOpen());
+        result = finishDeferred(std::move(result), localMounts());
+        QCOMPARE(result.entries.size(), names.size() + 6);
         for (const auto &name : names) {
             const auto entry = byName(result, name);
             QVERIFY(entry.data());
@@ -363,6 +388,23 @@ private slots:
         QVERIFY(bytes);
         QCOMPARE(*bytes, longTarget);
         QVERIFY(!onWorker([&] { return Kio::readLink(AT_FDCWD, child(dir, "absent").bytes()); }));
+    }
+
+    void everyStepOfDeferredTargetIsProgress() {
+        QTemporaryDir dir;
+        QVERIFY(writeFile(child(dir, "end")));
+        EntryData data;
+        data.name = "link";
+        data.location = child(dir, "link");
+        data.pending = true;
+        const QByteArray steps = QByteArray("./").repeated(300);
+        const DeferredScan group{
+            "/", {{Entry::fromData(data), Location(dir.path()), steps + "end", true, 0}}};
+        int progress = 0;
+        const auto result =
+            onWorker([&] { return scanDeferred(group, localMounts(), [&] { ++progress; }); });
+        QVERIFY(!byName(result, "link").isBroken());
+        QCOMPARE(progress, 302); // 300 dots, the file, and the entry itself.
     }
 
     void deferredChainsKeepKernelPathSemantics() {
