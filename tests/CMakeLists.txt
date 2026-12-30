@@ -8,3 +8,52 @@ function(fio_test name)
 endfunction()
 
 fio_test(module)
+fio_test(location)
+target_compile_definitions(test_location PRIVATE FIO_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src")
+fio_test(mounts)
+fio_test(readpool)
+fio_test(scan)
+fio_test(rules)
+fio_test(projection)
+fio_test(model)
+fio_test(watch)
+fio_test(modelwatch)
+fio_test(pathwatcher)
+set_tests_properties(pathwatcher PROPERTIES TIMEOUT 120)
+set_tests_properties(modelwatch PROPERTIES TIMEOUT 120)
+set_tests_properties(watch PROPERTIES TIMEOUT 120)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FUSE3 REQUIRED IMPORTED_TARGET fuse3>=3.12)
+add_executable(hangfs hangfs/main.cpp)
+target_link_libraries(hangfs PRIVATE PkgConfig::FUSE3)
+target_compile_options(hangfs PRIVATE -Wall -Wextra -Wpedantic)
+fio_test(hang)
+add_dependencies(test_hang hangfs)
+target_compile_definitions(test_hang PRIVATE HANGFS_PROGRAM="$<TARGET_FILE:hangfs>")
+set_tests_properties(hang PROPERTIES TIMEOUT 120)
+
+fio_test(consumer)
+target_link_libraries(test_consumer PRIVATE Qt6::Quick Qt6::QuickControls2)
+qt_add_resources(test_consumer consumer PREFIX "/browser"
+    BASE "${PROJECT_SOURCE_DIR}/examples/browser"
+    FILES "${PROJECT_SOURCE_DIR}/examples/browser/FileList.qml"
+    "${PROJECT_SOURCE_DIR}/examples/browser/Main.qml")
+qt_add_resources(test_consumer consumer_window PREFIX "/tests" FILES consumer.qml)
+set_tests_properties(consumer PROPERTIES TIMEOUT 120)
+
+qt_add_executable(test_install test_install.cpp)
+target_link_libraries(test_install PRIVATE Qt6::Test)
+target_compile_options(test_install PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(test_install PRIVATE
+    FIO_BUILD_DIR="${CMAKE_BINARY_DIR}" FIO_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    FIO_QT6_DIR="${Qt6_DIR}" FIO_LIBDIR="${CMAKE_INSTALL_LIBDIR}" FIO_QMLDIR="${FIO_QML_INSTALL_DIR}"
+    FIO_DOCDIR="${CMAKE_INSTALL_DOCDIR}" FIO_DATADIR="${CMAKE_INSTALL_DATADIR}")
+add_dependencies(test_install fioqmlplugin)
+if(FIO_BUILD_EXAMPLES)
+    add_dependencies(test_install fioqml-browser)
+    target_compile_definitions(test_install PRIVATE FIO_BROWSER_PROGRAM="$<TARGET_FILE:fioqml-browser>")
+endif()
+add_test(NAME install COMMAND test_install)
+# It hides the build tree's module from every other test.
+set_tests_properties(install PROPERTIES RUN_SERIAL TRUE TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
