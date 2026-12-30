@@ -118,7 +118,8 @@ Error codes: `missing`, `permission`, `not-a-folder`, `link-loop`,
 `Live` requires a known local filesystem and complete watches; otherwise
 `Polling` re-reads every 5 seconds, after the previous read ends.
 Network, FUSE and virtiofs folders are only re-read, never watched.
-A parent folder that may not be read can't be watched, so it means `Polling` too.
+A parent folder that may not be read is not watched: the listing stays `Live`,
+but renaming something inside that parent can go unnoticed.
 `watch: false` disables both. Changes to a link's target in another folder
 are only noticed on a re-read.
 Disk access and sorting run off the UI thread. Reads with no progress for
@@ -189,8 +190,9 @@ No extra functions. Watches follow replaced parents and redirected links,
 including paths that do not exist yet. The first stamp emits no change.
 `ready` stays true during rechecks. A failed read retains the previous stamp.
 It is meant for named files: their folders are watched, not the file itself, so
-a write through a hard link elsewhere is missed. Folders, and paths with `.` or
-`..` parts, are polled; use `DirectoryModel` for a folder's contents.
+a write through a hard link elsewhere is missed. Folders, paths with `.` or `..`
+parts, and paths below a folder that may not be read are polled; use
+`DirectoryModel` for a folder's contents.
 Polling and stalled reads follow the same rules as `DirectoryModel`.
 
 ## Development

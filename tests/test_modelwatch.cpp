@@ -272,6 +272,22 @@ private slots:
         QVERIFY(!pollTimer(f.model));
     }
 
+    void folderBelowDeniedParentStaysLive() {
+        Fixture f;
+        QVERIFY(QDir().mkpath(f.path("closed/folder")));
+        const auto parent = f.path("closed").toUtf8();
+        const auto reopen = qScopeGuard([&] { ::chmod(parent.constData(), 0700); });
+        QCOMPARE(::chmod(parent.constData(), 0111), 0);
+        f.model.setPath(f.path("closed/folder"));
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QCOMPARE(f.model.watching(), DirectoryModel::Live);
+        QVERIFY(!pollTimer(f.model));
+        QVERIFY(put(f.path("closed/folder/event")));
+        f.drain();
+        QTRY_COMPARE(shown(f.model), QStringList{"event"});
+        QCOMPARE(f.model.watching(), DirectoryModel::Live);
+    }
+
     void realWatchLimitFallsBackToPolling() {
         QProcess child;
         child.start("timeout", {"15", "unshare", "-Ur", QCoreApplication::applicationFilePath(),

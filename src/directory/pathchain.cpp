@@ -69,6 +69,17 @@ qsizetype depth(const Location &path) { return path.isRoot() ? 0 : path.bytes().
 // Such a parent is noticed through its own parent once it appears.
 bool absentParent(int error) { return error == ENOENT || error == ENOTDIR; }
 
+void recordFailure(PathChain::Result &result, int error) {
+    if (absentParent(error))
+        return;
+    if (error == EACCES || error == EPERM) {
+        result.refused = true;
+        return;
+    }
+    result.watched = false;
+    result.error = error;
+}
+
 WatchHub::Handle watchParent(int fd, const MountTable::Entries &mounts, WatchHub &hub,
                              const WatchHub::Subscriber &subscriber,
                              const WatchHub::Interest &interest) {
@@ -112,13 +123,10 @@ PathChain::Result PathChain::install(const Location &path, const MountTable::Ent
             Sys::close(fd);
             if (handle.active())
                 result.handles.append(std::move(handle));
-            else if (!absentParent(handle.error())) {
-                result.watched = false;
-                result.error = handle.error();
-            }
-        } else if (!absentParent(errno)) {
-            result.watched = false;
-            result.error = errno;
+            else
+                recordFailure(result, handle.error());
+        } else {
+            recordFailure(result, errno);
         }
         if (progress)
             progress();

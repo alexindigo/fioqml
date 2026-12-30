@@ -17,6 +17,7 @@ public:
         bool watched = true;
         int error = 0;
         QList<Location> folders = {};
+        bool refused = false; // A parent may not be watched; the others are.
     };
     using Progress = std::function<void()>;
     // Both functions run in the scan job, before opening the listed folder.

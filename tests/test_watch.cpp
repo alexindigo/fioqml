@@ -674,9 +674,10 @@ private slots:
         QCOMPARE(closed.error(), EACCES);
         auto denied = installChain(child(fixture, "closed/missing/file"), hub, subscriber);
         auto notDirectory = installChain(child(fixture, "file/missing/file"), hub, subscriber);
-        QVERIFY(!denied.watched);
-        QCOMPARE(denied.error, EACCES);
+        QVERIFY(denied.watched);
+        QVERIFY(denied.refused);
         QVERIFY(notDirectory.watched);
+        QVERIFY(!notDirectory.refused);
         QVERIFY(!denied.handles.isEmpty());
         QVERIFY(!notDirectory.handles.isEmpty());
         QCOMPARE(::chmod(child(fixture, "closed").constData(), 0700), 0);
