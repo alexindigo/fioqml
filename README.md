@@ -344,6 +344,9 @@ checked for the confirmed identity and change time before anything is
 deleted; one failed check leaves the entire batch untouched. Each turn
 checks again. A later change skips just that entry. On kernels before 6.13 an
 edit within a few milliseconds of confirming can go unnoticed.
+An entry refused as `changed` or `missing` is looked at again by the models that
+show it before `finished`, so a second try uses the current facts. To be asked
+only once, take a fresh entry with `stat` when asking for confirmation.
 
 Links themselves are removed, never their targets. Folders are walked
 iteratively without following links or entering another mount. Selected

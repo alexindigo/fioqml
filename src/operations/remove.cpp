@@ -160,8 +160,15 @@ CheckedRemove checkRemoveEntry(const Entry &entry, const EntryFacts &expected,
     return result;
 }
 
+// A change inside a listed folder tells its list nothing. The models look at a refused
+// entry again, so that the next try has the current facts.
+void recordRefusal(ChangeResult &change, const Place &place, const QByteArray &code) {
+    if (place.valid() && (code == "changed" || code == "missing"))
+        recordChange(&change.touched, place.folder.get(), place.name);
+}
+
 bool preflightRemove(const QList<Entry> &entries, QList<RemoveEntryState> &states,
-                     const RemoveContext &context) {
+                     ChangeResult &change, const RemoveContext &context) {
     bool ready = true;
     // One pinned item at a time is also safe with a low RLIMIT_NOFILE.
     for (qsizetype i = 0; i < entries.size(); ++i) {
@@ -170,6 +177,7 @@ bool preflightRemove(const QList<Entry> &entries, QList<RemoveEntryState> &state
         const auto checked = checkRemoveEntry(entries[i], *entries[i].data()->own, context);
         states[i].presence = checked.presence;
         removeFailure(states[i], entries[i].location(), checked.code);
+        recordRefusal(change, checked.place, checked.code);
         ready &= checked.code.isEmpty();
         if (context.progress)
             context.progress();
@@ -469,12 +477,14 @@ void removeEntry(const Entry &entry, QList<EntryFacts> &expected, QSet<qsizetype
                  RemoveContext &context) {
     if (changed.contains(index)) {
         removeFailure(state, state.path, "changed");
+        recordRefusal(change, Place::open(state.path), "changed");
         return;
     }
     auto checked = checkRemoveEntry(entry, expected[index], context);
     state.presence = checked.presence;
     if (!checked.code.isEmpty()) {
         removeFailure(state, state.path, checked.code);
+        recordRefusal(change, checked.place, checked.code);
         return;
     }
     if (!recordChange(&change.touched, checked.place.folder.get(), checked.place.name)) {
@@ -593,7 +603,7 @@ ChangeResult removeEntries(const QList<Entry> &entries, const std::shared_ptr<Ta
         entries, task, progress, expected, changed, links, 0, 0, folder ? -1 : entries.size()};
     context.refuseMounts = options->refuseMounts;
     task->progress(0, context.total);
-    if (preflightRemove(entries, states, context)) {
+    if (preflightRemove(entries, states, change, context)) {
         for (qsizetype i = 0; i < entries.size() && !task->cancelled(); ++i) {
             context.index = i;
             removeEntry(entries[i], expected, changed, i, states[i], change, context);

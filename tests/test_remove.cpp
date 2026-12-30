@@ -999,6 +999,7 @@ private slots:
             QCOMPARE(itemAt(result, i).value("code").toString(), changed ? "changed" : "");
         }
         QCOMPARE(get(fixture.root + "/b-97"), "concurrent edit");
+        QVERIFY(result.touched.first().names.contains("b-97"));
     }
     void deepLongNamesKeepFailureLocation() {
         RemoveFixture fixture(1);
@@ -1389,6 +1390,8 @@ private slots:
         QCOMPARE(itemAt(result, 1).value("code").toString(), "changed");
         QCOMPARE(itemAt(result, 2).value("status").toString(), "done");
         QCOMPARE(get(fixture.root + "/second"), "later edit");
+        QCOMPARE(result.touched.size(), 1);
+        QCOMPARE(result.touched.first().names, (QSet<QByteArray>{"source", "second", "third"}));
         QVERIFY(!exists(fixture.root + "/third"));
     }
     void selectedMountStopsWholeBatchBeforeUnlink() {
@@ -2223,6 +2226,69 @@ private slots:
         QCOMPARE(Sys::uiThreadCalls(), quint64(0));
         QTRY_COMPARE(services.changes->threads(), 0);
         delete operation;
+    }
+    void refusedEntryShowsCurrentFacts_data() {
+        QTest::addColumn<bool>("watched");
+        QTest::addColumn<bool>("gone");
+        for (bool watched : {true, false})
+            for (bool gone : {false, true})
+                QTest::addRow("%s-%s", watched ? "watched" : "unwatched", gone ? "gone" : "changed")
+                    << watched << gone;
+    }
+    void refusedEntryShowsCurrentFacts() {
+        QFETCH(bool, watched);
+        QFETCH(bool, gone);
+        RemoveFixture fixture(1);
+        const auto second = fixture.root + "/second";
+        QVERIFY(put(second));
+        DirectoryServices services;
+        Files files(&services, nullptr);
+        DirectoryModel model(&services, nullptr);
+        model.setWatch(watched);
+        model.setPath(QFile::decodeName(fixture.root));
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QCOMPARE(model.watching(), watched ? DirectoryModel::Live : DirectoryModel::Off);
+        const auto listed = [&](const QByteArray &path) {
+            const auto row = model.indexOf(QVariant::fromValue(Location::fromBytes(path)));
+            return model.get(row).toMap().value("entry").value<Entry>();
+        };
+        const QVariantList offered{QVariant::fromValue(listed(fixture.source)),
+                                   QVariant::fromValue(listed(second))};
+        // Nothing tells the list about a change inside a folder it only shows.
+        QVERIFY(waitForNextChangeTime(fixture.source));
+        if (gone)
+            QVERIFY(QDir(QFile::decodeName(fixture.source)).removeRecursively());
+        else
+            QVERIFY(put(fixture.source + "/added"));
+        const auto before = treeBytes(fixture.root);
+        const auto run = [&](const QVariantList &entries) {
+            std::unique_ptr<FileOperation> operation(files.remove(entries));
+            Entry shown;
+            connect(operation.get(), &FileOperation::finished, this,
+                    [&] { shown = listed(fixture.source); });
+            return QTest::qWaitFor([&] { return !operation->running(); })
+                       ? std::pair(operation->result(), shown)
+                       : std::pair(QVariantMap(), Entry());
+        };
+        const auto [refused, shown] = run(offered);
+        QCOMPARE(refused.value("status").toString(), "failed");
+        QCOMPARE(refused.value("code").toString(), gone ? "missing" : "changed");
+        for (const auto &item : refused.value("items").toList())
+            QCOMPARE(item.toMap().value("removed").toInt(), 0);
+        QCOMPARE(treeBytes(fixture.root), before);
+        if (gone) {
+            QVERIFY(!shown.data());
+        } else {
+            QVERIFY(shown.data() && shown.data()->own);
+            QVERIFY(unchanged(*shown.data()->own, *diskEntry(fixture.source).data()->own));
+        }
+        QVariantList again{QVariant::fromValue(listed(second))};
+        if (!gone)
+            again.prepend(QVariant::fromValue(shown));
+        QCOMPARE(run(again).first.value("status").toString(), "done");
+        QVERIFY(!exists(fixture.source));
+        QVERIFY(!exists(second));
+        QTRY_COMPARE(services.changes->threads(), 0);
     }
     void survivingFolderModelAppliedBeforeFinished() {
         RemoveFixture fixture(1);
