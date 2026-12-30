@@ -47,7 +47,7 @@ target_link_libraries(test_install PRIVATE Qt6::Test)
 target_compile_options(test_install PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(test_install PRIVATE
     FIO_BUILD_DIR="${CMAKE_BINARY_DIR}" FIO_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
-    FIO_LIBDIR="${CMAKE_INSTALL_LIBDIR}" FIO_QMLDIR="${FIO_QML_INSTALL_DIR}"
+    FIO_QT6_DIR="${Qt6_DIR}" FIO_LIBDIR="${CMAKE_INSTALL_LIBDIR}" FIO_QMLDIR="${FIO_QML_INSTALL_DIR}"
     FIO_DOCDIR="${CMAKE_INSTALL_DOCDIR}" FIO_DATADIR="${CMAKE_INSTALL_DATADIR}")
 add_dependencies(test_install fioqmlplugin)
 if(FIO_BUILD_EXAMPLES)
@@ -55,4 +55,5 @@ if(FIO_BUILD_EXAMPLES)
     target_compile_definitions(test_install PRIVATE FIO_BROWSER_PROGRAM="$<TARGET_FILE:fioqml-browser>")
 endif()
 add_test(NAME install COMMAND test_install)
-set_tests_properties(install PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# It hides the build tree's module from every other test.
+set_tests_properties(install PROPERTIES RUN_SERIAL TRUE TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

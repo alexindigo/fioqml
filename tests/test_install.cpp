@@ -117,7 +117,7 @@ private slots:
         // This independent app has no fioqml link target, headers or build-tree import.
         const auto appBuild = temporary.filePath("app");
         result = run("cmake", {"-S", FIO_SOURCE_DIR "/tests/installed", "-B", appBuild, "-G",
-                               "Ninja", "-DCMAKE_BUILD_TYPE=Debug"});
+                               "Ninja", "-DCMAKE_BUILD_TYPE=Debug", "-DQt6_DIR=" FIO_QT6_DIR});
         QVERIFY2(result.ok, result.output.constData());
         result = run("cmake", {"--build", appBuild, "--parallel", "2"});
         QVERIFY2(result.ok, result.output.constData());
