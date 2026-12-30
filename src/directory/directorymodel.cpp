@@ -542,12 +542,15 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     m_error.clear();
     restoreLoadedEntries();
     if (empty) {
-        clearListing();
-        if (visit != m_visit)
-            return;
+        // Set first: signals from clearing must not find an empty listing ready.
         m_status = Empty;
         m_refreshError.clear();
         m_stale = false;
+        clearListing();
+        if (visit != m_visit) {
+            updateArranging();
+            return;
+        }
     } else if (!requested.valid()) {
         m_error = errorMap({"invalid", requested, {}});
         m_status = Error;
@@ -561,11 +564,10 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     }
     if (!empty && m_status != Loading)
         requestProjection();
-    else
-        updateArranging();
     emit pathChanged();
     if (visit == m_visit)
         emit stateChanged();
+    updateArranging();
     if (visit == m_visit)
         schedulePolling();
 }
@@ -602,7 +604,6 @@ void DirectoryModel::clearListing() {
     completeRechecks(true);
     if (visit == m_visit)
         emit countsChanged();
-    updateArranging();
 }
 
 void DirectoryModel::refresh() {
@@ -777,12 +778,14 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
         if (error.code == "missing" || error.code == "not-a-folder") {
             const bool requestedGone =
                 m_requested == m_loadedRequest || m_requested == m_loadedPath;
-            clearListing();
-            if (visit != m_visit)
-                return;
             if (requestedGone) {
                 m_status = Error;
                 m_error = errorMap(error);
+            }
+            clearListing();
+            if (visit != m_visit) {
+                updateArranging();
+                return;
             }
         }
     } else {
@@ -797,6 +800,8 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
     if (visit == m_visit) {
         finishScan();
         requestProjection();
+    } else {
+        updateArranging();
     }
 }
 

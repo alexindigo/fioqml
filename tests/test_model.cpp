@@ -53,6 +53,25 @@ struct Fixture {
     }
 };
 
+// Looks at a model whenever any of its signals arrives.
+class SignalWatcher : public QObject {
+    Q_OBJECT
+public:
+    SignalWatcher(QObject *model, std::function<void(const QByteArray &)> look)
+        : m_look(std::move(look)) {
+        const auto type = model->metaObject();
+        const auto seen = metaObject()->method(metaObject()->indexOfSlot("seen()"));
+        for (int i = QObject::staticMetaObject.methodCount(); i < type->methodCount(); ++i)
+            if (type->method(i).methodType() == QMetaMethod::Signal)
+                connect(model, type->method(i), this, seen);
+    }
+public slots:
+    void seen() { m_look(sender()->metaObject()->method(senderSignalIndex()).name()); }
+
+private:
+    std::function<void(const QByteArray &)> m_look;
+};
+
 struct ProjectionGate {
     std::atomic<int> entered = 0;
     std::atomic<int> active = 0;
@@ -2134,6 +2153,79 @@ private slots:
         QTRY_VERIFY(!model.arranging());
         QCOMPARE(names(model), QList<QString>{"one"});
         QCOMPARE(announced, (QList<bool>{true, false, true, false}));
+    }
+
+    void clearedListingIsNeverReady_data() {
+        QTest::addColumn<bool>("missing");
+        QTest::addColumn<bool>("running");
+        QTest::addColumn<bool>("awayAndBack");
+        for (bool missing : {false, true})
+            for (bool running : {false, true})
+                for (bool awayAndBack : {false, true})
+                    QTest::addRow("%s%s%s", missing ? "missing" : "empty",
+                                  running ? "-running" : "", awayAndBack ? "-away-and-back" : "")
+                        << missing << running << awayAndBack;
+    }
+    void clearedListingIsNeverReady() {
+        QFETCH(bool, missing);
+        QFETCH(bool, running);
+        QFETCH(bool, awayAndBack);
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        auto feed = std::make_shared<ScanFeed>();
+        ScanResult source;
+        source.folder = path;
+        source.entries = {modelEntry(path, "one")};
+        feed->set(source);
+        auto gate = std::make_shared<StepGate>();
+        DirectoryServices services(
+            nullptr, {}, {}, {}, [gate](auto input) { return gate->calculate(std::move(input)); });
+        useScanFeed(services, feed);
+        ReleaseSteps release{gate};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        gate->allow(1);
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!model.arranging());
+        if (running) {
+            model.setDescending(true);
+            QTRY_COMPARE(gate->entered.load(), 2);
+        }
+        QList<QByteArray> signalsSeen, wrong;
+        SignalWatcher watcher(&model, [&](const QByteArray &signal) {
+            signalsSeen.append(signal);
+            if (!model.loadedPath().valid() && model.status() == DirectoryModel::Ready &&
+                !model.arranging())
+                wrong.append(signal);
+        });
+        if (awayAndBack)
+            connect(
+                &model, &DirectoryModel::modelReset, this,
+                [&] {
+                    model.setPath(folder.filePath("elsewhere"));
+                    model.setPath(missing ? folder.path() : QString());
+                },
+                Qt::SingleShotConnection);
+        if (missing) {
+            ScanResult failed;
+            failed.error = {"missing", path, path.parent()};
+            feed->set(failed);
+            model.refresh();
+        } else {
+            model.setPath("");
+        }
+        QTRY_COMPARE(model.status(), missing ? DirectoryModel::Error : DirectoryModel::Empty);
+        QTRY_VERIFY(!model.arranging());
+        QVERIFY(!model.loadedPath().valid());
+        QVERIFY(signalsSeen.contains("modelReset"));
+        QCOMPARE(signalsSeen.count("arrangingChanged"), running ? 1 : 0);
+        gate->release();
+        bool drained = false;
+        services.projections->submit(this, {}, [&](auto) { drained = true; });
+        QTRY_VERIFY(drained);
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCOMPARE(wrong, QList<QByteArray>());
+        QVERIFY(!model.arranging());
     }
 
     void setterInsideSignalKeepsArranging_data() {

@@ -122,6 +122,7 @@ private:
     void repeatDroppedReads();
     void restoreLoadedEntries();
     QList<Entry> renamedLoadedEntries() const;
+    // Callers set the final status first and call updateArranging() after their signals.
     void clearListing();
     void requestScan(const Location &path, bool refresh);
     void submitScan(quint64 visit, quint64 scan, Location path, bool refresh);

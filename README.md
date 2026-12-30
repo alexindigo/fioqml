@@ -73,7 +73,8 @@ ListView {
 | 21 | `arranging` (read-only) | Rows for the newest settings or entries are still being prepared |
 
 Filters and sorting are applied in the background. `arranging` is true before a
-setter that changes something returns. `status === DirectoryModel.Ready &&
+setter that changes something returns; with no folder loaded, a setter doesn't
+make it true. `status === DirectoryModel.Ready &&
 !arranging` means rows, counts and `indexOf` show what was asked for.
 
 Folders sort first, even descending, and pass `typeFilter`.
