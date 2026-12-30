@@ -44,8 +44,10 @@ ReadRoute readRoute(const MountTable::Entries &mounts, const Location &path) {
 
 bool watchable(const MountTable::Entries &mounts, const Location &physicalFolder) {
     const auto mount = MountTable::covering(mounts, physicalFolder);
-    return !mount || !(mount->network || mount->filesystem == "fuse" ||
-                       mount->filesystem.startsWith("fuse.") || mount->filesystem == "virtiofs");
+    if (!mount)
+        return true;
+    const auto type = mount->filesystem.split('.').first(); // Without a FUSE subtype.
+    return !mount->network && type != "fuse" && type != "fuseblk" && type != "virtiofs";
 }
 
 void mergeWatchChanges(WatchHub::Change &pending, const WatchHub::Change &change) {
