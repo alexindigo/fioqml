@@ -92,7 +92,7 @@ until they arrive; later refreshes retain known facts while waiting.
 
 | # | Function | Result |
 |---|---|---|
-| 1 | `get(row)` | Object with all roles, or `null` for a bad row |
+| 1 | `get(row)` | Object with all roles, or `undefined` for a bad row |
 | 2 | `indexOf(entryOrLocation)` | Current row, or `-1`; also accepts path strings |
 | 3 | `refresh()` | Retry a failed requested path, otherwise re-read the loaded folder |
 

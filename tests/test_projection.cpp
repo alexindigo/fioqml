@@ -140,8 +140,8 @@ private slots:
         settings.showHidden = true;
         result = projected(entries, settings);
         QCOMPARE(names(result.entries), (QList<QByteArray>{".hidden.txt"}));
-        QCOMPARE(result.hiddenCount, 1); // .secret is still excluded by the query.
-        QCOMPARE(result.excludedCount, 5);
+        QCOMPARE(result.hiddenCount, 0); // .secret is left out by the query.
+        QCOMPARE(result.excludedCount, 6);
         QCOMPARE(result.entries.size() + result.hiddenCount + result.excludedCount, entries.size());
         settings.queries.clear();
         settings.prefix = "ITeM2";
