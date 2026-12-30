@@ -57,7 +57,7 @@ ListView {
 | 5 | `refreshing` (read-only) | Re-reading the loaded folder |
 | 6 | `stale` (read-only) | The last re-read failed |
 | 7 | `refreshError` (read-only) | Re-read error, same shape as `error` |
-| 8 | `canWrite` (read-only) | Loaded folder allows write and search; false during navigation |
+| 8 | `canWrite` (read-only) | Loaded folder allows write and search; false during navigation and after a re-read failed with `permission` |
 | 9 | `watch` | Keep current; `true` |
 | 10 | `watching` (read-only) | `Live`, `Polling`, `Off` |
 | 11 | `count` (read-only) | Visible rows |

@@ -305,6 +305,10 @@ private slots:
         QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
         QTRY_VERIFY(!f.model.refreshing() && !f.model.arranging());
         QCOMPARE(f.model.watching(), named ? DirectoryModel::Off : DirectoryModel::Live);
+        QVERIFY(f.model.canWrite());
+        bool writableWhenStale = false;
+        connect(&f.model, &DirectoryModel::stateChanged, this,
+                [&] { writableWhenStale |= f.model.stale() && f.model.canWrite(); });
         const int reads = f.full;
         const auto look = [&] {
             if (named)
@@ -316,6 +320,8 @@ private slots:
         QTRY_VERIFY(f.model.stale());
         QTRY_VERIFY(!f.model.refreshing() && !f.model.arranging());
         QCOMPARE(f.model.refreshError().value("code").toString(), "permission");
+        QVERIFY(!f.model.canWrite());
+        QVERIFY(!writableWhenStale);
         QCOMPARE(f.model.status(), DirectoryModel::Ready);
         QCOMPARE(f.model.loadedPath(), Location(f.path("shown")));
         QCOMPARE(shown(f.model), QStringList{"one"});
@@ -323,6 +329,7 @@ private slots:
         look();
         QTRY_VERIFY(!f.model.stale());
         QVERIFY(f.model.refreshError().isEmpty());
+        QVERIFY(f.model.canWrite());
         QCOMPARE(shown(f.model), QStringList{"one"});
         QCOMPARE(f.named.load(), named ? 2 : 0);
         QCOMPARE(f.full.load() == reads, named);

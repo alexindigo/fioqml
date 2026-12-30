@@ -2011,8 +2011,10 @@ private slots:
         QCOMPARE(names(f.model), QList<QString>{"one"});
         f.model.setPath(f.path("old"));
         QCOMPARE(f.model.status(), DirectoryModel::Ready);
+        QVERIFY(f.model.canWrite());
         QVERIFY(f.model.error().isEmpty());
         QTRY_VERIFY(!f.model.refreshing() && !f.model.arranging());
+        QVERIFY(f.model.canWrite());
         QVERIFY(!f.model.stale());
         QCOMPARE(names(f.model), QList<QString>{"one"});
     }
