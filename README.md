@@ -80,7 +80,8 @@ make it true. `status === DirectoryModel.Ready &&
 Folders sort first, even descending, and pass `typeFilter`.
 An empty rule list accepts everything; non-empty lists accept any matching rule.
 Globs are case-sensitive (`*`, `?`, `[...]`, `[!...]`).
-MIME rules include aliases and parent types and use only names, never file contents.
+MIME rules include parent types and use only names, never file contents.
+An alias matches only when the rule is exactly that alias, never by a wildcard.
 Name order is locale-aware, numeric and case-insensitive, then exact bytes.
 Equal size/type/date sorts fall back to that name order.
 
