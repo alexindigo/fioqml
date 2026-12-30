@@ -299,6 +299,11 @@ ScanResult scanFolder(const Location &folder, const MountTable::Entries &mounts,
         result.rescan = true;
         return result;
     }
+    // Without search permission nothing inside can be opened and no facts can be had.
+    if (Sys::accessAt(fd, ".", X_OK) < 0 && (errno == EACCES || errno == EPERM)) {
+        result.error = {"permission", folder, nearestExisting(folder)};
+        return result;
+    }
     result.checkedNames = options.names;
     result.watches = options.watches;
     if (options.watch && options.watches && options.hub && watchable(mounts, physicalFolder))

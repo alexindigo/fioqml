@@ -288,6 +288,58 @@ private slots:
         QCOMPARE(f.model.watching(), DirectoryModel::Live);
     }
 
+    void searchPermissionLostAndRegained_data() {
+        QTest::addColumn<bool>("named");
+        QTest::newRow("watched") << false;
+        QTest::newRow("named") << true;
+    }
+    void searchPermissionLostAndRegained() {
+        QFETCH(bool, named);
+        Fixture f;
+        const auto folder = QFile::encodeName(f.path("shown"));
+        QCOMPARE(::mkdir(folder.constData(), 0700), 0);
+        QVERIFY(put(f.path("shown/one")));
+        // Without a watch only the named read below looks at the folder.
+        f.model.setWatch(!named);
+        f.model.setPath(f.path("shown"));
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QTRY_VERIFY(!f.model.refreshing() && !f.model.arranging());
+        QCOMPARE(f.model.watching(), named ? DirectoryModel::Off : DirectoryModel::Live);
+        QVERIFY(f.model.canWrite());
+        bool writableWhenStale = false;
+        connect(&f.model, &DirectoryModel::stateChanged, this,
+                [&] { writableWhenStale |= f.model.stale() && f.model.canWrite(); });
+        const int reads = f.full;
+        const auto look = [&] {
+            if (named)
+                f.model.recheck({"one"}, [] {});
+        };
+        const auto reopen = qScopeGuard([&] { ::chmod(folder.constData(), 0700); });
+        QCOMPARE(::chmod(folder.constData(), 0400), 0);
+        look();
+        QTRY_VERIFY(f.model.stale());
+        QTRY_VERIFY(!f.model.refreshing() && !f.model.arranging());
+        QCOMPARE(f.model.refreshError().value("code").toString(), "permission");
+        QVERIFY(!f.model.canWrite());
+        QVERIFY(!writableWhenStale);
+        QCOMPARE(f.model.status(), DirectoryModel::Ready);
+        QCOMPARE(f.model.loadedPath(), Location(f.path("shown")));
+        QCOMPARE(shown(f.model), QStringList{"one"});
+        QCOMPARE(::chmod(folder.constData(), 0700), 0);
+        look();
+        QTRY_VERIFY(!f.model.stale());
+        QVERIFY(f.model.refreshError().isEmpty());
+        QVERIFY(f.model.canWrite());
+        QCOMPARE(shown(f.model), QStringList{"one"});
+        QCOMPARE(f.named.load(), named ? 2 : 0);
+        QCOMPARE(f.full.load() == reads, named);
+        if (!named) {
+            QCOMPARE(f.model.watching(), DirectoryModel::Live);
+            QVERIFY(put(f.path("shown/two")));
+            QTRY_COMPARE(shown(f.model), (QStringList{"one", "two"}));
+        }
+    }
+
     void realWatchLimitFallsBackToPolling() {
         QProcess child;
         child.start("timeout", {"15", "unshare", "-Ur", QCoreApplication::applicationFilePath(),

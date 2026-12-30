@@ -775,6 +775,8 @@ void DirectoryModel::applyScanFailure(Location path, bool refresh, ScanError err
         m_refreshing = false;
         m_refreshError = errorMap(error);
         m_stale = true;
+        if (error.code == "permission")
+            m_loadedCanWrite = false;
         if (error.code == "missing" || error.code == "not-a-folder") {
             const bool requestedGone =
                 m_requested == m_loadedRequest || m_requested == m_loadedPath;

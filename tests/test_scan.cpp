@@ -4,6 +4,7 @@
 #include "core/sys.h"
 #include "directory/kio_names.h"
 #include "directory/scan.h"
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cerrno>
@@ -441,6 +442,46 @@ private slots:
         QVERIFY(byName(result, "slash").isBroken());
         QVERIFY(byName(result, "missing").isBroken());
         QVERIFY(byName(result, "notdir").isBroken());
+    }
+
+    void unsearchableFolder_data() {
+        QTest::addColumn<int>("error");
+        QTest::addColumn<QByteArray>("code");
+        QTest::newRow("mode") << 0 << QByteArray("permission");
+        QTest::newRow("eacces") << EACCES << QByteArray("permission");
+        QTest::newRow("eperm") << EPERM << QByteArray("permission");
+        QTest::newRow("another-error") << EIO << QByteArray();
+    }
+    void unsearchableFolder() {
+        QFETCH(int, error);
+        QFETCH(QByteArray, code);
+        QTemporaryDir dir;
+        const auto folder = child(dir, "folder");
+        QCOMPARE(::mkdir(folder.bytes().constData(), 0700), 0);
+        QVERIFY(writeFile(child(dir, "folder/one")));
+        const auto reopen = qScopeGuard([&] { ::chmod(folder.bytes().constData(), 0700); });
+        if (!error)
+            QCOMPARE(::chmod(folder.bytes().constData(), 0400), 0);
+        bool watched = false;
+        ScanOptions options;
+        options.watch = true;
+        options.addWatch = [&](int) { return watched = true; };
+        const auto result = onWorker([&] {
+            Sys::ScopedHook hook([&](const auto &call, auto phase) {
+                return error && phase == Sys::Phase::Before &&
+                               call.kind == Sys::CallKind::AccessAt && call.flags == X_OK
+                           ? error
+                           : 0;
+            });
+            return scanFolder(folder, localMounts(), options);
+        });
+        QCOMPARE(result.error.code, code);
+        QCOMPARE(watched, code.isEmpty());
+        QCOMPARE(result.entries.size(), code.isEmpty() ? 1 : 0);
+        if (!code.isEmpty()) {
+            QCOMPARE(result.error.location, folder);
+            QCOMPARE(result.error.nearestExisting, Location(dir.path()));
+        }
     }
 
     void twentyThousand() {
