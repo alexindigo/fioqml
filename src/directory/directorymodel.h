@@ -20,6 +20,7 @@ class DirectoryModel : public Kio::ModelNotifications {
     Q_PROPERTY(bool stale READ stale NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap refreshError READ refreshError NOTIFY stateChanged)
     Q_PROPERTY(bool canWrite READ canWrite NOTIFY stateChanged)
+    Q_PROPERTY(bool arranging READ arranging NOTIFY arrangingChanged)
     Q_PROPERTY(bool watch READ watch WRITE setWatch NOTIFY watchChanged)
     Q_PROPERTY(Watching watching READ watching NOTIFY stateChanged)
     Q_PROPERTY(int count READ count NOTIFY countsChanged)
@@ -69,6 +70,7 @@ public:
     bool stale() const;
     QVariantMap refreshError() const;
     bool canWrite() const;
+    bool arranging() const;
     bool watch() const;
     void setWatch(bool watch);
     Watching watching() const;
@@ -106,6 +108,7 @@ signals:
     void pathChanged();
     void stateChanged();
     void countsChanged();
+    void arrangingChanged();
     void settingsChanged();
     void watchChanged();
     void refreshed();
@@ -153,6 +156,8 @@ private:
     ScanResult deferredTimedOut(const DeferredScan &group) const;
     void settingsUpdated();
     void requestProjection();
+    void startProjection();
+    void updateArranging();
     void projectionFinished(ProjectionOutput output);
     void applyProjection(ProjectionOutput output);
     void adoptProjectionState(const ProjectionContext &context, int hiddenCount, int excludedCount);
@@ -209,6 +214,7 @@ private:
     bool m_refreshAgain = false;
     bool m_projectionRunning = false;
     bool m_projectionDirty = false;
+    bool m_arranging = false; // As last announced.
     bool m_publishScan = false;
     bool m_scanIsRefresh = false;
     Location m_scanRequest;

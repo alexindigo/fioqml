@@ -70,6 +70,11 @@ ListView {
 | 18 | `foldersOnly` | Omit non-folders; `false` |
 | 19 | `sortBy` | `Name` (default), `Size`, `Type` (extension), `Modified` |
 | 20 | `descending` | Reverse within folders/files; `false` |
+| 21 | `arranging` (read-only) | Rows for the newest settings or entries are still being prepared |
+
+Filters and sorting are applied in the background. `arranging` is true before a
+setter that changes something returns. `status === DirectoryModel.Ready &&
+!arranging` means rows, counts and `indexOf` show what was asked for.
 
 Folders sort first, even descending, and pass `typeFilter`.
 An empty rule list accepts everything; non-empty lists accept any matching rule.
@@ -109,7 +114,8 @@ until they arrive; later refreshes retain known facts while waiting.
 | 4 | `settingsChanged()` | A filter or sort setting changed |
 | 5 | `watchChanged()` | `watch` changed |
 | 6 | `refreshed()` | A successful refresh has been applied |
-| 7 | `entryRenamed(oldEntry, newEntry)` | Library rename applied, after rows change and before `finished`, even when filtered out |
+| 7 | `arrangingChanged()` | `arranging` changed; false comes after the signals of the last change |
+| 8 | `entryRenamed(oldEntry, newEntry)` | Library rename applied, after rows change and before `finished`, even when filtered out |
 
 Navigating keeps the old rows until the new folder opens. A failed navigation
 keeps the old folder watched; setting `path` back restores `Ready` immediately.

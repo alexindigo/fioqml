@@ -170,6 +170,7 @@ bool DirectoryModel::refreshing() const { return m_refreshing; }
 bool DirectoryModel::stale() const { return m_stale; }
 QVariantMap DirectoryModel::refreshError() const { return m_refreshError; }
 bool DirectoryModel::canWrite() const { return m_loadedCanWrite && m_status != Loading; }
+bool DirectoryModel::arranging() const { return m_arranging; }
 bool DirectoryModel::watch() const { return m_watch; }
 DirectoryModel::Watching DirectoryModel::watching() const { return m_watching; }
 int DirectoryModel::count() const { return int(m_rows.size()); }
@@ -556,6 +557,8 @@ void DirectoryModel::changePath(const QVariant &value, const Location &requested
     }
     if (!empty && m_status != Loading)
         requestProjection();
+    else
+        updateArranging();
     emit pathChanged();
     if (visit == m_visit)
         emit stateChanged();
@@ -595,6 +598,7 @@ void DirectoryModel::clearListing() {
     completeRechecks(true);
     if (visit == m_visit)
         emit countsChanged();
+    updateArranging();
 }
 
 void DirectoryModel::refresh() {
@@ -893,8 +897,19 @@ void DirectoryModel::deferredFinished(quint64 visit, quint64 listing, quint64 sc
 
 void DirectoryModel::requestProjection() {
     m_projectionDirty = true;
-    if (m_projectionRunning || !m_sourcePath.valid())
-        return;
+    if (!m_projectionRunning && m_sourcePath.valid())
+        startProjection();
+    updateArranging();
+}
+
+// Application code runs here and may change the model again.
+void DirectoryModel::updateArranging() {
+    const bool arranging = m_sourcePath.valid() && (m_projectionRunning || m_projectionDirty);
+    if (std::exchange(m_arranging, arranging) != arranging)
+        emit arrangingChanged();
+}
+
+void DirectoryModel::startProjection() {
     m_projectionRunning = true;
     m_projectionDirty = false;
     ProjectionInput input;
@@ -945,6 +960,8 @@ void DirectoryModel::projectionFinished(ProjectionOutput output) {
     applyPendingPath();
     if (m_projectionDirty)
         requestProjection();
+    else
+        updateArranging();
 }
 
 void DirectoryModel::applyProjection(ProjectionOutput output) {
