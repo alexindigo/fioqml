@@ -131,6 +131,7 @@ bulk updates rather than resets. The same folder/name is the same row.
 
 Error codes: `missing`, `permission`, `not-a-folder`, `link-loop`,
 `name-too-long`, `not-responding`, `invalid`, `unavailable`.
+A folder that can be read but not searched is refused with `permission`.
 `Live` requires a known local filesystem and complete watches; otherwise
 `Polling` re-reads every 5 seconds, after the previous read ends.
 Network, FUSE and virtiofs folders are only re-read, never watched.

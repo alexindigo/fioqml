@@ -1976,6 +1976,47 @@ private slots:
         QVERIFY(!called);
     }
 
+    void unsearchableFolderIsRefused_data() {
+        QTest::addColumn<int>("mode");
+        QTest::addColumn<bool>("entries");
+        for (int mode : {0400, 0500})
+            for (bool entries : {true, false})
+                QTest::addRow("0%o-%s", mode, entries ? "entries" : "empty") << mode << entries;
+    }
+    void unsearchableFolderIsRefused() {
+        QFETCH(int, mode);
+        QFETCH(bool, entries);
+        Fixture f;
+        QVERIFY(QDir().mkdir(f.path("old")));
+        QVERIFY(writeFile(f.path("old/one")));
+        QVERIFY(QDir().mkdir(f.path("next")));
+        if (entries)
+            QVERIFY(writeFile(f.path("next/two")));
+        f.model.setPath(f.path("old"));
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        const auto next = QFile::encodeName(f.path("next"));
+        const auto reopen = qScopeGuard([&] { ::chmod(next.constData(), 0700); });
+        QCOMPARE(::chmod(next.constData(), mode_t(mode)), 0);
+        f.model.setPath(f.path("next"));
+        QTRY_VERIFY(f.model.status() != DirectoryModel::Loading);
+        if (mode == 0500) {
+            QCOMPARE(f.model.status(), DirectoryModel::Ready);
+            QCOMPARE(names(f.model), entries ? QList<QString>{"two"} : QList<QString>{});
+            return;
+        }
+        QCOMPARE(f.model.status(), DirectoryModel::Error);
+        QCOMPARE(f.model.error().value("code").toString(), "permission");
+        QCOMPARE(f.model.error().value("location").value<Location>(), Location(f.path("next")));
+        QCOMPARE(f.model.loadedPath(), Location(f.path("old")));
+        QCOMPARE(names(f.model), QList<QString>{"one"});
+        f.model.setPath(f.path("old"));
+        QCOMPARE(f.model.status(), DirectoryModel::Ready);
+        QVERIFY(f.model.error().isEmpty());
+        QTRY_VERIFY(!f.model.refreshing() && !f.model.arranging());
+        QVERIFY(!f.model.stale());
+        QCOMPARE(names(f.model), QList<QString>{"one"});
+    }
+
     void loadedRefreshPreservesRequestedFailureStatus() {
         Fixture f;
         QVERIFY(writeFile(f.path("one")));
