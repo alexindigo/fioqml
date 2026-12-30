@@ -21,19 +21,6 @@ template <typename Work> auto readStep(const ReadPool::Progress &progress, Work 
     return result;
 }
 
-QString fileKind(quint16 type) {
-    switch (type) {
-    case S_IFREG:
-        return "file";
-    case S_IFDIR:
-        return "folder";
-    case S_IFLNK:
-        return "link";
-    default:
-        return "other";
-    }
-}
-
 Location nearestParent(Location path, const ReadPool::Progress &progress) {
     for (path = path.parent(); path.valid(); path = path.parent()) {
         Descriptor fd(readStep(
@@ -80,15 +67,13 @@ QVariantMap entryItem(EntryData data, int parentFd, int targetFd, const MountTab
     const auto mount = MountTable::covering(mounts, physical);
     data.network = mount && mount->network;
     const auto entry = Entry::fromData(std::move(data));
-    const auto own = entry.data()->own;
-    const auto target = entry.data()->target;
     return {{"entry", QVariant::fromValue(entry)},
             {"location", QVariant::fromValue(entry.location())},
             {"exists", true},
             {"isLink", entry.isLink()},
             {"isBroken", entry.isBroken()},
-            {"kind", fileKind(own->type)},
-            {"targetKind", entry.isLink() && target ? fileKind(target->type) : QString()},
+            {"kind", entry.kind()},
+            {"targetKind", entry.targetKind()},
             {"size", entry.size()},
             {"modified", entry.modified()},
             {"readable", accessible(targetFd, R_OK, progress)},

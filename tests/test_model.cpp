@@ -9,11 +9,14 @@
 #include <QtTest>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <future>
 #include <limits>
 #include <mutex>
 #include <random>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 
@@ -1624,6 +1627,52 @@ private slots:
         QCOMPARE(reset.count(), 1);
     }
 
+    void kindsEqualStat() {
+        Fixture f;
+        const auto at = [&](const QByteArray &name) {
+            return QFile::encodeName(f.path()) + "/" + name;
+        };
+        const int listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const auto closeSocket = qScopeGuard([&] { ::close(listener); });
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const auto socketPath = at("socket");
+        QVERIFY(size_t(socketPath.size()) < sizeof(address.sun_path));
+        std::memcpy(address.sun_path, socketPath.constData(), size_t(socketPath.size()));
+        QVERIFY(writeFile(f.path("file")));
+        QCOMPARE(::mkdir(at("folder").constData(), 0700), 0);
+        QCOMPARE(::mkfifo(at("fifo").constData(), 0600), 0);
+        QCOMPARE(::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+        QMap<QString, QStringList> expected{{"file", {"file", ""}},
+                                            {"folder", {"folder", ""}},
+                                            {"fifo", {"other", ""}},
+                                            {"socket", {"other", ""}},
+                                            {"to-absent", {"link", ""}}};
+        for (const QByteArray name : {"file", "folder", "fifo", "socket", "absent"}) {
+            QCOMPARE(::symlink(name.constData(), at("to-" + name).constData()), 0);
+            if (name != "absent")
+                expected["to-" + name] = {"link", expected[name].first()};
+        }
+        f.model.setPath(f.path());
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QCOMPARE(f.model.count(), expected.size());
+        Files files(&f.services, nullptr);
+        for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+            const auto row = f.model.index(f.model.indexOf(f.path(it.key())));
+            const auto entry = row.data(DirectoryModel::EntryRole).value<Entry>();
+            const std::unique_ptr<FileOperation> stat(files.stat(f.path(it.key())));
+            QTRY_VERIFY(!stat->running());
+            const auto facts = stat->result().value("items").toList().value(0).toMap();
+            QCOMPARE(
+                (QStringList{facts.value("kind").toString(), facts.value("targetKind").toString()}),
+                it.value());
+            QCOMPARE((QStringList{row.data(DirectoryModel::KindRole).toString(),
+                                  row.data(DirectoryModel::TargetKindRole).toString()}),
+                     it.value());
+            QCOMPARE((QStringList{entry.kind(), entry.targetKind()}), it.value());
+        }
+    }
+
     void settingsRolesAndIndex() {
         Fixture f;
         QVERIFY(writeFile(f.path("item2.txt")));
@@ -1640,7 +1689,7 @@ private slots:
         QVERIFY(!f.model.data({}, DirectoryModel::NameRole).isValid());
         QCOMPARE(f.model.rowCount(f.model.index(0)), 0);
         const auto roles = f.model.get(1).toMap();
-        QCOMPARE(roles.size(), 10);
+        QCOMPARE(roles.size(), 12);
         QCOMPARE(roles.value("mimeType").toString(), "text/plain");
         QCOMPARE(roles.value("entry").value<Entry>().location(), Location(f.path("item2.txt")));
         QCOMPARE(roles.value("path").value<Location>(), Location(f.path("item2.txt")));

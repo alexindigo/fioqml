@@ -95,9 +95,13 @@ Equal size/type/date sorts fall back to that name order.
 | 8 | `size` | Bytes, or `undefined` when unavailable |
 | 9 | `modified` | Date, invalid when unavailable |
 | 10 | `mimeType` | MIME name from the filename |
+| 11 | `kind` | `file`, `folder`, `link` or `other` (socket, pipe, device), as in `stat` |
+| 12 | `targetKind` | What a link leads to, same values; empty for a broken link and anything else |
 
 For links, folder/size/date describe the target; identity is the link itself.
-Broken links have no target facts. Unanswered mounts/links appear without facts
+Broken links have no target facts. `kind` and `targetKind` are empty until known;
+a mount that hasn't answered is a `folder`. Where either is `other`, the entry is
+or leads to a special file. Unanswered mounts/links appear without facts
 until they arrive; later refreshes retain known facts while waiting.
 
 | # | Function | Result |

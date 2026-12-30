@@ -46,6 +46,8 @@ class Entry {
     Q_PROPERTY(bool isLink READ isLink CONSTANT)
     Q_PROPERTY(bool isBroken READ isBroken CONSTANT)
     Q_PROPERTY(bool isNetwork READ isNetwork CONSTANT)
+    Q_PROPERTY(QString kind READ kind CONSTANT)
+    Q_PROPERTY(QString targetKind READ targetKind CONSTANT)
     Q_PROPERTY(QVariant size READ size CONSTANT)
     Q_PROPERTY(QDateTime modified READ modified CONSTANT)
 public:
@@ -58,6 +60,9 @@ public:
     bool isLink() const;
     bool isBroken() const;
     bool isNetwork() const;
+    // What the name itself is; empty until its facts are known.
+    QString kind() const;
+    QString targetKind() const;
     QVariant size() const;
     QDateTime modified() const;
     friend bool operator==(const Entry &left, const Entry &right);

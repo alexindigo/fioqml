@@ -150,6 +150,10 @@ QVariant DirectoryModel::data(const QModelIndex &index, int role) const {
         return entry.modified();
     case MimeTypeRole:
         return m_mimeTypes.value(entry.data()->name);
+    case KindRole:
+        return entry.kind();
+    case TargetKindRole:
+        return entry.targetKind();
     default:
         return {};
     }
@@ -159,7 +163,7 @@ QHash<int, QByteArray> DirectoryModel::roleNames() const {
     return {{EntryRole, "entry"},         {NameRole, "name"},     {PathRole, "path"},
             {IsFolderRole, "isFolder"},   {IsLinkRole, "isLink"}, {IsBrokenRole, "isBroken"},
             {IsNetworkRole, "isNetwork"}, {SizeRole, "size"},     {ModifiedRole, "modified"},
-            {MimeTypeRole, "mimeType"}};
+            {MimeTypeRole, "mimeType"},   {KindRole, "kind"},     {TargetKindRole, "targetKind"}};
 }
 
 QVariant DirectoryModel::path() const { return m_path; }

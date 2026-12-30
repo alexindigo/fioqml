@@ -51,7 +51,9 @@ public:
         IsNetworkRole,
         SizeRole,
         ModifiedRole,
-        MimeTypeRole
+        MimeTypeRole,
+        KindRole,
+        TargetKindRole
     };
     Q_ENUM(Role)
 

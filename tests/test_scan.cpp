@@ -91,6 +91,8 @@ private slots:
         QVERIFY(!empty.isLink());
         QVERIFY(!empty.isBroken());
         QVERIFY(!empty.isNetwork());
+        QVERIFY(empty.kind().isEmpty());
+        QVERIFY(empty.targetKind().isEmpty());
         QVERIFY(!empty.size().isValid());
         QVERIFY(!empty.modified().isValid());
         QCOMPARE(empty, Entry());
@@ -345,6 +347,9 @@ private slots:
         QVERIFY(placeholder.isFolder());
         QVERIFY(placeholder.isNetwork());
         QVERIFY(!placeholder.data()->own);
+        QCOMPARE(placeholder.kind(), "folder");
+        QCOMPARE(byName(result, "a").kind(), "link");
+        QVERIFY(byName(result, "a").targetKind().isEmpty());
         QVERIFY(!placeholder.size().isValid());
         QVERIFY(!placeholder.modified().isValid());
         const auto original = byName(result, "a").data()->own;
