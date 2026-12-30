@@ -472,6 +472,8 @@ private slots:
         QTest::addColumn<QByteArray>("type");
         QTest::newRow("nfs") << QByteArray("nfs4");
         QTest::newRow("fuse") << QByteArray("fuse.custom");
+        QTest::newRow("fuseblk") << QByteArray("fuseblk");
+        QTest::newRow("fuseblk-subtype") << QByteArray("fuseblk.ntfs-3g");
         QTest::newRow("virtiofs") << QByteArray("virtiofs");
     }
 
