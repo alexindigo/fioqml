@@ -4,7 +4,7 @@ A Linux QML module for live directory listings, path watching, file facts, reads
 No UI, KDE, Widgets or Quickshell dependency. Version 0.1.0 is unreleased.
 Requires C++20 and Qt 6.8 Core and Qml; Qt 6.8 itself has not yet been tested.
 The example and consumer tests also need Quick and Quick Controls 2.
-Tests need Qt Test, libfuse3, FUSE mount access, binutils and Ninja.
+Tests need Qt Test, libfuse3, FUSE mount access, `unshare` with user namespaces, binutils and Ninja.
 Mount tests also need dosfstools, btrfs-progs, nfs-utils, gio, gvfs, D-Bus and guest sudo.
 
 ## Build and install
@@ -168,7 +168,7 @@ DirectoryModel {
 | 10 | `makeFolder(parent, name, owner)` | Create exactly one folder without replacing; fresh `entry` and per-item result |
 | 11 | `rename(entry, newName, owner)` | Rename in the same folder without replacing; `entry` and per-item result |
 | 12 | `trash(entries, owner)` | Move confirmed entries to Freedesktop trash, without copying or replacing |
-| 13 | `remove(entries, owner)` | Permanently delete confirmed entries; no confirmation UI or undo |
+| 13 | `remove(entries, options, owner)` | Permanently delete confirmed entries; no confirmation UI or undo |
 
 An item is a path string, location or entry. The optional owner is a QObject:
 destroying it drops a query without signals. Neither query touches disk on the
@@ -336,6 +336,11 @@ checks again. A later change skips just that entry.
 Links themselves are removed, never their targets. Folders are walked
 iteratively without following links or entering another mount. Selected
 mounts stop the whole batch; descendant mounts stay and are reported.
+With `options.refuseMounts: true`, a mount anywhere inside a selected folder
+also leaves the whole batch untouched and that folder says `mounted`, or
+`unavailable` when the mounts can't be read. The check is repeated at each
+folder's turn and then skips only that folder. A mount appearing later still
+stays. A value that isn't a boolean is `invalid`.
 Folder deletion requires Linux openat2 safety flags, with no fallback.
 Nested btrfs subvolumes are folders, not mounts. Permissions are never
 changed to make deletion work.

@@ -7,7 +7,6 @@
 #include "core/reconcile.h"
 #include "core/sys.h"
 #include "operations/renamenoreplace.h"
-#include <QJSValue>
 #include <QStringEncoder>
 #include <cerrno>
 #include <chrono>
@@ -29,11 +28,6 @@ template <typename Work> auto changeStep(const ChangePool::Progress &progress, W
         progress();
     errno = error;
     return result;
-}
-
-QVariant unbox(const QVariant &value) {
-    return value.metaType() == QMetaType::fromType<QJSValue>() ? value.value<QJSValue>().toVariant()
-                                                               : value;
 }
 
 std::optional<mode_t> writeMode(const QVariant &value) {

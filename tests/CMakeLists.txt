@@ -38,7 +38,11 @@ target_compile_definitions(test_trash PRIVATE FIO_TESTING)
 set_tests_properties(trash PROPERTIES TIMEOUT 1800)
 fio_test(remove)
 target_compile_definitions(test_remove PRIVATE FIO_TESTING)
-set_tests_properties(remove PROPERTIES TIMEOUT 600)
+# Mounting needs no root in a private namespace; there only these cases run.
+add_test(NAME remove_mounts COMMAND unshare --user --map-root-user --mount
+    $<TARGET_FILE:test_remove> refuseMounts)
+set_tests_properties(remove_mounts PROPERTIES ENVIRONMENT "FIO_TEST_PRIVATE_MOUNTS=1")
+set_tests_properties(remove remove_mounts PROPERTIES TIMEOUT 600)
 if(FIO_MOUNT_TESTS)
     target_compile_definitions(test_writing PRIVATE FIO_MOUNT_TESTS)
     target_compile_definitions(test_rename PRIVATE FIO_MOUNT_TESTS)
@@ -48,7 +52,7 @@ else()
     # The delete test only works below a workspace; without the mounts it gets its own.
     set(workspace "${CMAKE_BINARY_DIR}/remove-test")
     file(MAKE_DIRECTORY "${workspace}/tmp" "${workspace}/home/data")
-    set_property(TEST remove APPEND PROPERTY ENVIRONMENT
+    set_property(TEST remove remove_mounts APPEND PROPERTY ENVIRONMENT
         "FIO_TEST_WORKSPACE=${workspace}" "TMPDIR=${workspace}/tmp"
         "HOME=${workspace}/home" "XDG_DATA_HOME=${workspace}/home/data")
 endif()

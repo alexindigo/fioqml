@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <linux/magic.h>
 #include <malloc.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -315,13 +316,14 @@ static RemoveRun runRemove(RemoveFixture &fixture, int selected = -1, bool after
 }
 
 static ChangeResult removeOnWorker(const QList<Entry> &entries, Sys::Hook hook = {},
-                                   std::shared_ptr<Task> task = {}) {
+                                   std::shared_ptr<Task> task = {},
+                                   const std::optional<RemoveOptions> &options = RemoveOptions{}) {
     if (!task)
         task = changeTask();
     ChangeResult result;
     std::thread worker([&] {
         Sys::ScopedHook scoped(hook ? hook : [](auto, auto) { return 0; });
-        result = removeEntries(entries, task);
+        result = removeEntries(entries, task, {}, options);
     });
     worker.join();
     return result;
@@ -1379,6 +1381,146 @@ private slots:
         QCOMPARE(get(fixture.source), "original bytes");
         QCOMPARE(get(fixture.root + "/second"), "original bytes");
     }
+    void refuseMounts_data() {
+        QTest::addColumn<QByteArray>("target");
+        QTest::addColumn<QByteArray>("when");
+        QTest::addColumn<bool>("refuse");
+        QTest::newRow("on entry") << QByteArray("source") << QByteArray("before") << true;
+        QTest::newRow("inside") << QByteArray("source/inner") << QByteArray("before") << true;
+        QTest::newRow("file inside") << QByteArray("source/first") << QByteArray("before") << true;
+        QTest::newRow("through link") << QByteArray("source/inner") << QByteArray("link") << true;
+        QTest::newRow("without option")
+            << QByteArray("source/inner") << QByteArray("before") << false;
+        QTest::newRow("before its turn")
+            << QByteArray("source/inner") << QByteArray("turn") << true;
+        QTest::newRow("during its turn")
+            << QByteArray("source/inner") << QByteArray("walk") << true;
+    }
+    void refuseMounts() {
+        if (!qEnvironmentVariableIsSet("FIO_TEST_PRIVATE_MOUNTS"))
+            QSKIP("Runs in a private mount namespace as the remove_mounts test");
+        QFETCH(QByteArray, target);
+        QFETCH(QByteArray, when);
+        QFETCH(bool, refuse);
+        RemoveFixture fixture(1);
+        const auto path = fixture.root + "/" + target;
+        QVERIFY(put(fixture.root + "/second"));
+        QCOMPARE(::mkdir((fixture.root + "/third").constData(), 0700), 0);
+        QCOMPARE(::symlink(".", (fixture.root + "/alias").constData()), 0);
+        const auto from = fixture.guard + (target == "source/first" ? "/bytes" : "");
+        bool mounted = false;
+        const auto mountNow = [&] {
+            mounted = ::mount(from.constData(), path.constData(), nullptr, MS_BIND, nullptr) == 0;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            if (mounted)
+                QCOMPARE(::umount(path.constData()), 0);
+        });
+        if (when == "before" || when == "link")
+            mountNow();
+        const auto base = fixture.root + (when == "link" ? "/alias" : "");
+        const QList<Entry> entries{diskEntry(base + "/second"), diskEntry(base + "/source"),
+                                   diskEntry(base + "/third")};
+        const auto before = treeBytes(fixture.source);
+        int unlinks = 0;
+        const auto hook = [&](const auto &call, auto phase) {
+            if (when == "turn" && !mounted && phase == Sys::Phase::After &&
+                call.kind == Sys::CallKind::UnlinkAt && call.path == "second")
+                mountNow();
+            if (when == "walk" && !mounted && phase == Sys::Phase::Before &&
+                call.kind == Sys::CallKind::OpenFolderInside && call.path == "inner")
+                mountNow();
+            unlinks += phase == Sys::Phase::Before && call.kind == Sys::CallKind::UnlinkAt;
+            return 0;
+        };
+        const auto result = removeOnWorker(entries, hook, {}, RemoveOptions{refuse});
+        QVERIFY(mounted);
+        const auto source = itemAt(result, 1);
+        QCOMPARE(source.value("code").toString(), "mounted");
+        QCOMPARE(places(source), QList<Location>{entries[1].location()});
+        const bool whole = refuse && (when == "before" || when == "link");
+        QCOMPARE(result.result.value("status").toString(), whole ? "failed" : "partial");
+        for (int other : {0, 2}) {
+            QCOMPARE(itemAt(result, other).value("status").toString(),
+                     whole ? "untouched" : "done");
+            QCOMPARE(itemAt(result, other).value("code").toString(), "");
+            QCOMPARE(exists(entries[other].location().bytes()), whole);
+        }
+        if (whole)
+            QCOMPARE(unlinks, 0);
+        if (whole || when == "turn") {
+            QCOMPARE(source.value("status").toString(), "untouched");
+            QCOMPARE(source.value("removed").toInt(), 0);
+        } else {
+            QCOMPARE(source.value("status").toString(), "partial");
+            QCOMPARE(source.value("removed").toInt(), 2);
+        }
+        if (whole)
+            QCOMPARE(treeBytes(fixture.source), before);
+        QCOMPARE(exists(fixture.source + "/first"),
+                 target != "source" && (whole || when == "turn"));
+    }
+    void unreadableMountsRefuse_data() {
+        QTest::addColumn<int>("failing");
+        QTest::newRow("first check") << 1;
+        QTest::newRow("its turn") << 2;
+    }
+    void unreadableMountsRefuse() {
+        QFETCH(int, failing);
+        RemoveFixture fixture(1);
+        QVERIFY(put(fixture.root + "/second"));
+        const QList<Entry> entries{diskEntry(fixture.root + "/second"), fixture.entries[0]};
+        const auto before = treeBytes(fixture.source);
+        int looks = 0;
+        const auto hook = [&](const auto &call, auto phase) {
+            return phase == Sys::Phase::Before && call.kind == Sys::CallKind::Open &&
+                           call.path == "/proc/self/mountinfo" && ++looks == failing
+                       ? EACCES
+                       : 0;
+        };
+        const auto result = removeOnWorker(entries, hook, {}, RemoveOptions{true});
+        QCOMPARE(looks, failing);
+        QCOMPARE(itemAt(result).value("status").toString(), failing == 1 ? "untouched" : "done");
+        QCOMPARE(exists(fixture.root + "/second"), failing == 1);
+        QCOMPARE(itemAt(result, 1).value("status").toString(), "untouched");
+        QCOMPARE(itemAt(result, 1).value("code").toString(), "unavailable");
+        QCOMPARE(treeBytes(fixture.source), before);
+    }
+    void removeOptionsNeedABoolean() {
+        QVERIFY(!removeOptions({})->refuseMounts);
+        QVERIFY(!removeOptions({{"refuseMounts", false}})->refuseMounts);
+        QVERIFY(removeOptions({{"refuseMounts", true}})->refuseMounts);
+        QVERIFY(
+            removeOptions({{"refuseMounts", QVariant::fromValue(QJSValue(true))}})->refuseMounts);
+        for (const auto &value :
+             {QVariant(), QVariant(1), QVariant("true"), QVariant(QVariantList{})})
+            QVERIFY(!removeOptions({{"refuseMounts", value}}));
+    }
+    void optionsFromJavaScript() {
+        RemoveFixture fixture(1);
+        QQmlEngine engine;
+        const auto files = engineFiles(engine);
+        QVERIFY(files);
+        engine.globalObject().setProperty("Files", engine.newQObject(files));
+        engine.globalObject().setProperty("entry", engine.toScriptValue(fixture.entries[0]));
+        const auto run = [&](const QString &options) {
+            auto operation = qobject_cast<FileOperation *>(
+                engine.evaluate("Files.remove(entry, " + options + ")").toQObject());
+            if (!operation || !QTest::qWaitFor([&] { return !operation->running(); }))
+                return QStringList();
+            const auto item = operation->result().value("items").toList().value(0).toMap();
+            return QStringList{operation->result().value("code").toString(),
+                               item.value("status").toString()};
+        };
+        const auto before = treeBytes(fixture.source);
+        for (const auto &value : {"undefined", "null", "1", "'true'"})
+            QCOMPARE(run(QString("{refuseMounts: %1}").arg(value)),
+                     (QStringList{"invalid", "untouched"}));
+        QCOMPARE(treeBytes(fixture.source), before);
+        QCOMPARE(run("{refuseMounts: true}"), (QStringList{"", "done"}));
+        QVERIFY(!exists(fixture.source));
+        QTRY_COMPARE(DirectoryServices::instance()->changes->threads(), 0);
+    }
     void deepContentsAreNotConfirmedButDirectNamesAre_data() {
         QTest::addColumn<bool>("direct");
         QTest::newRow("deeper-write-allowed") << false;
@@ -1985,7 +2127,7 @@ private slots:
         auto blocker = blockFolder(*services, fixture.entries[0].location().parent(), gate);
         QTRY_VERIFY(gate->entered.load());
         auto owner = std::make_unique<QObject>();
-        auto view = files->remove(QVariant::fromValue(fixture.entries[0]), owner.get());
+        auto view = files->remove(QVariant::fromValue(fixture.entries[0]), {}, owner.get());
         auto task = view->task();
         QPointer<FileOperation> alive(view);
         if (ending == 0)
