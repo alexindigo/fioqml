@@ -1774,6 +1774,17 @@ private slots:
                      (QList<QString>{"item-folder", "item10.png", "item2.txt", ".item"}));
     }
 
+    void imageFilterLeavesPdfOut() {
+        Fixture f;
+        QVERIFY(writeFile(f.path("photo.png")));
+        QVERIFY(writeFile(f.path("report.pdf")));
+        f.model.setTypeFilter({QVariantMap{{"mime", "image/*"}}});
+        f.model.setPath(f.path());
+        QTRY_COMPARE(f.model.status(), DirectoryModel::Ready);
+        QCOMPARE(names(f.model), QList<QString>{"photo.png"});
+        QCOMPARE(f.model.excludedCount(), 1);
+    }
+
     void persistentIndexesSmallMovesAndLayout() {
         Fixture f;
         for (int i = 0; i < 150; ++i)

@@ -6,10 +6,22 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QtTest>
+#include <algorithm>
 #include <future>
 #include <thread>
 
 using namespace Fio;
+
+// The real names of a type and its parents, without aliases.
+static bool inMimeGroup(const QMimeType &type, const QString &group) {
+    if (type.name().startsWith(group))
+        return true;
+    QMimeDatabase database;
+    for (const auto &parent : type.allAncestors())
+        if (database.mimeTypeForName(parent).name().startsWith(group))
+            return true;
+    return false;
+}
 
 class RulesTest : public QObject {
     Q_OBJECT
@@ -85,7 +97,7 @@ private slots:
         QVERIFY(TypeRules({{TypeRule::Mime, "image/*"}}).matches("photo.webp"));
         QVERIFY(TypeRules({{TypeRule::Mime, "application/*"}}).matches("report.pdf"));
         QVERIFY(TypeRules({{TypeRule::Mime, "image/pjpeg"}}).matches("photo.jpg"));
-        QVERIFY(TypeRules({{TypeRule::Mime, "image/p*"}}).matches("photo.jpg"));
+        QVERIFY(!TypeRules({{TypeRule::Mime, "image/p*"}}).matches("photo.jpg"));
         QVERIFY(!TypeRules({{TypeRule::Mime, "text/*"}}).matches("photo.png"));
         // Every candidate, its ancestors and their aliases count, not only the first type.
         QMimeDatabase database;
@@ -111,6 +123,51 @@ private slots:
         QVERIFY(!gzipSuffixes.isEmpty());
         QCOMPARE(gzipSuffixes, TypeRules({{TypeRule::Mime, "application/gzip"}}).suffixes());
         QVERIFY(TypeRules({{TypeRule::Mime, "not/a-mime"}}).suffixes().isEmpty());
+    }
+
+    void pdfIsNoImage_data() {
+        QTest::addColumn<QString>("pattern");
+        QTest::addColumn<bool>("matches");
+        QTest::newRow("wildcard") << "image/*" << false;
+        QTest::newRow("alias") << "image/pdf" << true;
+        QTest::newRow("name") << "application/pdf" << true;
+    }
+    void pdfIsNoImage() {
+        QFETCH(QString, pattern);
+        QFETCH(bool, matches);
+        QCOMPARE(TypeRules({{TypeRule::Mime, pattern}}).matches("report.pdf"), matches);
+    }
+
+    void wildcardsIgnoreAliasesOfOtherGroups() {
+        QMimeDatabase database;
+        QStringList checked, wrong;
+        for (const QString group : {"image/", "text/", "audio/", "video/"})
+            for (const auto &type : database.allMimeTypes()) {
+                QStringList aliases;
+                for (const auto &alias : type.aliases())
+                    if (alias.startsWith(group))
+                        aliases.append(alias);
+                if (aliases.isEmpty())
+                    continue;
+                for (const auto &glob : type.globPatterns()) {
+                    const auto suffix = TypeRules::literalSuffix(glob);
+                    const auto name = "name." + suffix;
+                    const auto candidates = database.mimeTypesForFileName(name);
+                    // A suffix can belong to several types; one of them may be in the group.
+                    if (suffix.isEmpty() || !candidates.contains(type) ||
+                        std::any_of(candidates.cbegin(), candidates.cend(),
+                                    [&](const auto &other) { return inMimeGroup(other, group); }))
+                        continue;
+                    checked.append(type.name());
+                    if (TypeRules({{TypeRule::Mime, group + "*"}}).matches(name))
+                        wrong.append(group + "* " + name);
+                    for (const auto &alias : aliases)
+                        if (!TypeRules({{TypeRule::Mime, alias}}).matches(name))
+                            wrong.append(alias + " " + name);
+                }
+            }
+        QVERIFY(checked.contains("application/pdf"));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(", ")));
     }
 
     void valueConversionAndFiles() {

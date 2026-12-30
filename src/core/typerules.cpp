@@ -65,12 +65,8 @@ bool tokenMatches(const GlobToken &token, char32_t value) {
 }
 
 bool mimeNameMatches(const QMimeType &type, const QString &pattern) {
-    if (TypeRules::matchesGlob(type.name(), pattern))
-        return true;
-    for (const auto &alias : type.aliases())
-        if (TypeRules::matchesGlob(alias, pattern))
-            return true;
-    return false;
+    // Not by wildcard: application/pdf has the alias image/pdf, but is no image.
+    return TypeRules::matchesGlob(type.name(), pattern) || type.aliases().contains(pattern);
 }
 
 bool mimeMatches(const QMimeType &type, const QString &pattern, const QMimeDatabase &database) {
