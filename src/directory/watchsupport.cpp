@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "watchsupport.h"
-#include <QPointer>
+#include <mutex>
 #include <utility>
 
 namespace Fio {
@@ -12,6 +12,27 @@ bool unresolved(const Location &path) {
     const auto parts = path.bytes().split('/');
     return parts.contains(".") || parts.contains("..");
 }
+
+// Pairs the deleter, on any thread, with the parent destroying the context.
+struct ContextGuard {
+    std::mutex mutex;
+    QObject *context = nullptr;
+};
+
+class WatchContext final : public QObject {
+public:
+    WatchContext(QObject *parent, std::shared_ptr<ContextGuard> guard)
+        : QObject(parent), m_guard(std::move(guard)) {
+        m_guard->context = this;
+    }
+    ~WatchContext() override {
+        std::lock_guard lock(m_guard->mutex);
+        m_guard->context = nullptr;
+    }
+
+private:
+    std::shared_ptr<ContextGuard> m_guard;
+};
 
 } // namespace
 
@@ -39,10 +60,11 @@ void mergeWatchChanges(WatchHub::Change &pending, const WatchHub::Change &change
 }
 
 std::shared_ptr<QObject> watchContext(QObject *parent) {
-    auto context = new QObject(parent);
-    return std::shared_ptr<QObject>(context, [guard = QPointer<QObject>(context)](QObject *) {
-        if (guard)
-            guard->deleteLater();
+    const auto guard = std::make_shared<ContextGuard>();
+    return std::shared_ptr<QObject>(new WatchContext(parent, guard), [guard](QObject *) {
+        std::lock_guard lock(guard->mutex);
+        if (guard->context)
+            guard->context->deleteLater();
     });
 }
 

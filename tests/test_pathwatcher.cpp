@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <fcntl.h>
 #include <mutex>
+#include <thread>
 #include <unistd.h>
 
 using namespace Fio;
@@ -202,6 +203,22 @@ private slots:
         stopWatchTimer(current);
         stopWatchTimer(current);
         QVERIFY(!current);
+    }
+
+    void contextReleasedWhileParentGoes() {
+        for (int i = 0; i < 2000; ++i) {
+            auto parent = std::make_unique<QObject>();
+            auto context = watchContext(parent.get());
+            std::atomic<bool> started = false;
+            std::thread reader([&started, last = std::move(context)]() mutable {
+                started = true;
+                last.reset();
+            });
+            while (!started) {
+            }
+            parent.reset();
+            reader.join();
+        }
     }
 
     void foldersArePolled() {
