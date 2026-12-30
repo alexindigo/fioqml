@@ -51,13 +51,16 @@ ColumnLayout {
             + (entry.isFolder && !entry.isLink ? " and everything in it" : "")
             + " permanently? This can't be undone.\n" + entry.path.text : ""
     }
+    // The selection is left alone when another folder is shown by the time it ends.
     function run(action, operation, ended) {
+        const folder = directory.loadedPath.uri
         message = ""
         running = operation
         operation.finished.connect(result => {
             running = null
             message = resultText(action, result)
-            ended(result)
+            if (directory.loadedPath.uri === folder)
+                ended(result)
         })
     }
     function create(name) {

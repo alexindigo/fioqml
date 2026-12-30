@@ -305,6 +305,34 @@ private slots:
         QCOMPARE(b.message(), QString());
     }
 
+    void selectionInAnotherFolderStays() {
+        Browser b;
+        QVERIFY(put(b.folder + "/file", "bytes"));
+        QCOMPARE(::mkdir((b.folder + "/sub").constData(), 0700), 0);
+        QVERIFY(put(b.folder + "/sub/other", "other bytes"));
+        QVERIFY(b.open());
+        QQmlComponent component(&b.engine);
+        component.setData("import QtQml\nQtObject { signal finished(var result) }", QUrl());
+        const std::unique_ptr<QObject> operation(component.create());
+        QVERIFY(operation);
+        const auto entry = b.model->get(b.row("file")).toMap().value("entry");
+        QVERIFY(QMetaObject::invokeMethod(b.operations, "discard", Q_ARG(QVariant, "Delete"),
+                                          Q_ARG(QVariant, entry),
+                                          Q_ARG(QVariant, QVariant::fromValue(operation.get()))));
+        QVERIFY(!b.idle());
+        b.folder += "/sub";
+        b.model->setPath(QVariant::fromValue(Location::fromBytes(b.folder)));
+        QTRY_COMPARE(b.model->loadedPath(), Location::fromBytes(b.folder));
+        QVERIFY(b.choose("other"));
+        const QVariantMap result{{"status", "failed"},
+                                 {"code", "changed"},
+                                 {"location", QVariant::fromValue(Location())}};
+        QVERIFY(QMetaObject::invokeMethod(operation.get(), "finished", Q_ARG(QVariant, result)));
+        QVERIFY(b.idle());
+        QCOMPARE(b.message(), QString("Delete failed: another program changed it"));
+        QCOMPARE(b.selected(), b.folder + "/other");
+    }
+
     void uneditedNameIsNotRenamed() {
         Browser b;
         const QByteArray name("raw-\xff");
