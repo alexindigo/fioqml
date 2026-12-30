@@ -784,14 +784,20 @@ void DirectoryModel::finishScan() {
 }
 
 QList<DeferredScan> DirectoryModel::currentDeferred(quint64 scan,
-                                                    const QList<DeferredScan> &groups) const {
+                                                    const QList<DeferredScan> &groups) {
+    const auto held = heldNames();
     QList<DeferredScan> result;
     for (const auto &group : groups) {
         DeferredScan current{group.key, {}};
-        for (const auto &entry : group.entries)
-            if (m_deferredScans.value(entry.entry.data()->name) == scan &&
-                !heldNames().contains(entry.entry.data()->name))
+        for (const auto &entry : group.entries) {
+            const auto &name = entry.entry.data()->name;
+            if (m_deferredScans.value(name) != scan)
+                continue;
+            if (held.contains(name))
+                m_repeatHeldScan = true;
+            else
                 current.entries.append(entry);
+        }
         if (!current.entries.isEmpty())
             result.append(std::move(current));
     }

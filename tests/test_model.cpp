@@ -1099,6 +1099,54 @@ private slots:
         QTRY_COMPARE(services.reads->threads(), 0);
     }
 
+    void factsReadDuringHoldAreReadAgain() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/model-XXXXXX");
+        const Location path(folder.path());
+        auto data = *modelEntry(path, "link", 6, 7).data();
+        data.own->type = S_IFLNK;
+        data.linkText = "/other/target";
+        ScanResult source;
+        source.folder = path;
+        source.entries = {Entry::fromData(data)};
+        auto scan = std::make_shared<ScanFeed>();
+        scan->set(source);
+        auto follow = std::make_shared<ScanFeed>();
+        auto known = data;
+        known.target = EntryFacts{2, 8, S_IFREG, {9, 0}, 77, FileTime{88, 0}};
+        ScanResult completed;
+        completed.entries = {Entry::fromData(known)};
+        follow->set(completed, 0);
+        DirectoryServices services;
+        useScanFeed(services, scan);
+        services.deferred = [follow](const auto &, const auto &, const auto &) {
+            return follow->read({}, {}, {});
+        };
+        ReleaseScan release{follow};
+        UnwatchedModel model(&services, nullptr);
+        model.setPath(folder.path());
+        QTRY_COMPARE(model.status(), DirectoryModel::Ready);
+        data.pending = true;
+        source.entries = {Entry::fromData(data)};
+        source.deferred = {
+            {"/other", {{source.entries.first(), Location("/other/target"), {}, true, 0}}}};
+        scan->set(source);
+        model.holdNames(1, {"link"});
+        bool rechecked = false;
+        model.recheck({"link"}, [&] { rechecked = true; }, {1});
+        QTRY_VERIFY(rechecked);
+        QTRY_COMPARE(follow->entered.load(), 1);
+        // The facts arrive while the name is still held for another model's sake.
+        follow->release();
+        QTRY_COMPARE(services.reads->threads(), 0);
+        QCoreApplication::processEvents();
+        QVERIFY(model.get(0).toMap().value("entry").value<Entry>().data()->pending);
+        model.releaseNames(1);
+        QTRY_VERIFY(!model.get(0).toMap().value("entry").value<Entry>().data()->pending);
+        QCOMPARE(model.get(0).toMap().value("size").toULongLong(), 77);
+        QCOMPARE(follow->entered.load(), 2);
+        QTRY_COMPARE(services.reads->threads(), 0);
+    }
+
     void pendingFactsRequireSameIdentityAndLinkText_data() {
         QTest::addColumn<int>("change");
         for (int change = 0; change < 6; ++change)

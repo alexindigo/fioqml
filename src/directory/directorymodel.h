@@ -143,7 +143,7 @@ private:
     void schedulePolling();
     void pollExpired();
     void pollFolder();
-    QList<DeferredScan> currentDeferred(quint64 scan, const QList<DeferredScan> &groups) const;
+    QList<DeferredScan> currentDeferred(quint64 scan, const QList<DeferredScan> &groups);
     ScanResult mergeNamed(ScanResult result);
     void submitDeferred(quint64 visit, quint64 listing, quint64 scan,
                         const QList<DeferredScan> &groups);
