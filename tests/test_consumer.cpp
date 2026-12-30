@@ -81,6 +81,15 @@ static Location currentPath(QObject *view) {
     return item ? item->property("path").value<Location>() : Location{};
 }
 
+static QQuickItem *labelShowing(QQuickItem *item, const QString &text) {
+    if (item->property("textFormat").isValid() && item->property("text").toString() == text)
+        return item;
+    for (const auto child : item->childItems())
+        if (const auto found = labelShowing(child, text))
+            return found;
+    return nullptr;
+}
+
 static bool columnsFit(QQuickItem *row) {
     qreal previousRight = 0;
     for (const auto name : {"nameCell", "sizeCell", "dateCell"}) {
@@ -130,6 +139,29 @@ private slots:
                                           Q_ARG(QVariant, true)));
         QTRY_COMPARE(model->loadedPath(), Location(folder.filePath("child")));
         QCOMPARE(model->count(), 0);
+    }
+
+    void exampleShowsNamesLiterally() {
+        QTemporaryDir folder(qEnvironmentVariable("TMPDIR") + "/browser-XXXXXX");
+        QVERIFY(folder.isValid());
+        const QString parent("<b>par&ent");
+        const QString current("<b>current");
+        const QString file("<b>file");
+        QVERIFY(QDir(folder.path()).mkpath(parent + "/" + current));
+        const auto path = folder.filePath(parent + "/" + current);
+        QVERIFY(writeFile(path + "/" + file, "note"));
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/browser/Main.qml"));
+        std::unique_ptr<QObject> root(
+            component.createWithInitialProperties({{"initialPath", path}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        const auto window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        for (const auto &name : {parent, current, file}) {
+            QQuickItem *label = nullptr;
+            QTRY_VERIFY2((label = labelShowing(window->contentItem(), name)), qPrintable(name));
+            QCOMPARE(label->property("textFormat").toInt(), int(Qt::PlainText));
+        }
     }
 
     void listPresentation() {

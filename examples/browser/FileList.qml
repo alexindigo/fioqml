@@ -37,6 +37,7 @@ ListView {
             Label {
                 objectName: "nameCell"
                 text: row.name + (row.isFolder ? "/" : "")
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 clip: true
                 Layout.minimumWidth: 0

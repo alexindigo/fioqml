@@ -47,13 +47,22 @@ ApplicationWindow {
             Repeater {
                 model: listing.loadedPath.ancestors
                 Button {
+                    id: folderButton
                     required property var modelData
                     text: modelData.isRoot ? "/" : modelData.name
+                    contentItem: Label {
+                        text: folderButton.text
+                        textFormat: Text.PlainText
+                        color: folderButton.palette.buttonText
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
                     onClicked: listing.path = modelData
                 }
             }
             Label {
                 text: listing.loadedPath.name
+                textFormat: Text.PlainText
                 padding: 8
             }
         }
