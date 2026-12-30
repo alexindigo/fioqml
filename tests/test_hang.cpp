@@ -103,7 +103,11 @@ public:
         if (interruptible)
             arguments.append("--interruptible");
         process.start(HANGFS_PROGRAM, arguments);
-        return process.waitForStarted(5000) && waitLine("ready") && mounted(path());
+        // The kernel answers only when it has agreed on parallel lookups with the server.
+        // Before that, two names in one folder would wait for each other.
+        struct stat facts{};
+        return process.waitForStarted(5000) && waitLine("ready") && mounted(path()) &&
+               ::stat(path().toUtf8().constData(), &facts) == 0;
     }
     void collect() {
         pending += process.readAllStandardOutput();
